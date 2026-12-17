@@ -14,6 +14,7 @@ use App\Models\Actionlog;
 use App\Rules\ValidCpf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -40,23 +41,9 @@ class PublicEulaController extends Controller
     public function showStep1($token)
     {
         try {
-            // Log de acesso ao token
-            Log::info('EULA Step 1 access attempt', [
-                'token' => substr($token, 0, 8) . '...',
-                'token_length' => strlen($token),
-                'ip' => request()->ip(),
-                'user_agent' => request()->userAgent(),
-                'url' => request()->fullUrl(),
-                'method' => request()->method()
-            ]);
-
-            // Verificar se o token existe no banco ANTES da validação
-            $tokenExists = CheckoutAcceptance::where('token', $token)->exists();
-            Log::info('Token existence check', [
-                'token' => substr($token, 0, 8) . '...',
-                'exists' => $tokenExists,
-                'total_tokens_in_db' => CheckoutAcceptance::whereNotNull('token')->count()
-            ]);
+            if ($signed = $this->signedAcceptance($token)) {
+                return $this->receipt($signed, $token);
+            }
 
             $acceptance = $this->validateToken($token);
             
@@ -144,7 +131,7 @@ class PublicEulaController extends Controller
                 'name_provided' => !empty($request->full_name)
             ]);
 
-            $acceptance = $this->validateToken($token);
+            $acceptance = $this->signedAcceptance($token) ?? $this->validateToken($token);
             
             if (!$acceptance) {
                 Log::warning('Invalid token in validation step', [
@@ -237,7 +224,11 @@ class PublicEulaController extends Controller
             // Registrar validação bem-sucedida no actionlog
             $this->logAction($acceptance, 'eula_validation_success', 'Dados pessoais validados com sucesso');
 
-            return redirect()->route('eula.sign.step2', $token);
+            $request->session()->put($this->sessionKey($token), [
+                'user' => $acceptance->assigned_to_id,
+            ]);
+
+            return redirect()->route($acceptance->accepted_at ? 'eula.sign.step1' : 'eula.sign.step2', $token);
             
         } catch (\Illuminate\Validation\ValidationException $e) {
             // Erros de validação do Laravel (CPF inválido, campos obrigatórios, etc)
@@ -291,6 +282,10 @@ class PublicEulaController extends Controller
                 ]);
             }
 
+            if (!$this->verified($acceptance, $token)) {
+                return redirect()->route('eula.sign.step1', $token);
+            }
+
             Log::info('Token validated successfully in step 2', [
                 'acceptance_id' => $acceptance->id,
                 'user_id' => $acceptance->assignedTo->id
@@ -305,6 +300,7 @@ class PublicEulaController extends Controller
 
             // Buscar EULA seguindo a hierarquia correta
             $eula = $this->getEulaText($item);
+            session()->put($this->sessionKey($token).'.shown', $this->termsHash($acceptance, $eula));
 
             Log::info('EULA Step 2 access successful', [
                 'checkout_acceptance_id' => $acceptance->id,
@@ -348,100 +344,23 @@ class PublicEulaController extends Controller
         }
     }
 
-    /**
-     * Process Step 2: Handle EULA acceptance or decline
-     */
     public function processStep2(Request $request, $token)
     {
-        try {
-            Log::info('EULA Step 2 processing attempt - DETAILED', [
-                'token' => substr($token, 0, 8) . '...',
-                'action' => $request->action,
-                'all_request_data' => $request->all(),
-                'ip' => request()->ip(),
-                'user_agent' => request()->userAgent()
-            ]);
-
-            $acceptance = $this->validateToken($token);
-            
-            if (!$acceptance) {
-                Log::warning('Invalid token in step 2 processing', [
-                    'token' => substr($token, 0, 8) . '...',
-                    'ip' => request()->ip()
-                ]);
-
-                return response()->json([
-                    'error' => 'Token inválido ou expirado',
-                    'token' => substr($token, 0, 8) . '...'
-                ], 400);
-            }
-
-            Log::info('Token validated successfully in processStep2', [
-                'acceptance_id' => $acceptance->id
-            ]);
-
-            // Validação mais flexível do action
-            $action = $request->input('action');
-            
-            if (empty($action) || !in_array($action, ['accept', 'decline'])) {
-                Log::error('Invalid action in processStep2', [
-                    'action' => $action,
-                    'has_action' => $request->has('action'),
-                    'all_data' => $request->all(),
-                    'method' => $request->method(),
-                    'content_type' => $request->header('Content-Type')
-                ]);
-                
-                return redirect()->route('eula.sign.step2', $token)
-                    ->withErrors(['action' => 'Ação inválida. Use "Concordo" ou "Não Concordo".']);
-            }
-
-            if ($action === 'decline') {
-                Log::info('Processing decline');
-                
-                // Register decline and finalize
-                $acceptance->declined_at = now();
-                $acceptance->token = null;
-                $acceptance->token_expires_at = null;
-                $acceptance->save();
-
-                Log::info('EULA declined successfully', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'user_id' => $acceptance->assignedTo->id
-                ]);
-
-                return view('public.eula.success', [
-                    'message' => 'Termo recusado com sucesso.',
-                    'type' => 'decline'
-                ]);
-            }
-
-            Log::info('Processing accept - proceeding to signature', [
-                'checkout_acceptance_id' => $acceptance->id,
-                'user_id' => $acceptance->assignedTo->id
-            ]);
-
-            // If accepted, proceed to signature step
-            return redirect()->route('eula.sign.step3', $token);
-            
-        } catch (\Exception $e) {
-            Log::error('Error in processStep2 - DETAILED', [
-                'token' => substr($token, 0, 8) . '...',
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-                'request_data' => $request->all(),
-                'ip' => request()->ip()
-            ]);
-
-            return response()->json([
-                'error' => 'Erro interno do sistema',
-                'message' => $e->getMessage(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine()
-            ], 500);
+        $acceptance = $this->validateToken($token);
+        if (!$acceptance || !$this->verified($acceptance, $token)) {
+            return redirect()->route('eula.sign.step1', $token);
         }
+
+        $key = $this->sessionKey($token);
+        $request->session()->forget($key.'.agreed');
+        $request->validate(['action' => 'required|string|in:accept', 'agree' => 'required|accepted']);
+        $shown = $request->session()->get($key.'.shown');
+        if (!$shown) {
+            return redirect()->route('eula.sign.step2', $token);
+        }
+        $request->session()->put($key.'.agreed', $shown);
+
+        return redirect()->route('eula.sign.step3', $token);
     }
 
     /**
@@ -468,6 +387,13 @@ class PublicEulaController extends Controller
                     'errorType' => 'invalid_token',
                     'message' => 'Link inválido ou expirado.'
                 ]);
+            }
+
+            if (!$this->verified($acceptance, $token)) {
+                return redirect()->route('eula.sign.step1', $token);
+            }
+            if (!session()->has($this->sessionKey($token).'.agreed')) {
+                return redirect()->route('eula.sign.step2', $token);
             }
 
             Log::info('EULA Step 3 access successful', [
@@ -502,290 +428,70 @@ class PublicEulaController extends Controller
      */
     public function processSignature(Request $request, $token)
     {
-        try {
-            Log::info('EULA signature processing attempt', [
-                'token' => substr($token, 0, 8) . '...',
-                'ip' => request()->ip(),
-                'user_agent' => request()->userAgent(),
-                'signature_data_length' => strlen($request->signature_data ?? '')
-            ]);
-
-            $acceptance = $this->validateToken($token);
-            
-            if (!$acceptance) {
-                Log::warning('Invalid token in signature processing', [
-                    'token' => substr($token, 0, 8) . '...',
-                    'ip' => request()->ip()
-                ]);
-
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Link inválido ou expirado.'
-                ], 400);
-            }
-
-            $request->validate([
-                'signature_data' => 'required|string',
-                'signature_metadata' => 'nullable|string'
-            ]);
-
-            $signatureData = $request->signature_data;
-            $signatureMetadata = $request->signature_metadata;
-            
-            // Validar se signature_data não está vazio
-            if (empty($signatureData)) {
-                Log::warning('Empty signature data provided', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'ip' => request()->ip()
-                ]);
-
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Assinatura é obrigatória.'
-                ], 400);
-            }
-
-            // Decodificar base64 da assinatura
-            $imageData = base64_decode(preg_replace('#^data:image/\w+;base64,#i', '', $signatureData));
-            
-            if (!$imageData) {
-                Log::warning('Invalid signature data format', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'signature_data_prefix' => substr($signatureData, 0, 50),
-                    'ip' => request()->ip()
-                ]);
-
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Assinatura inválida.'
-                ], 400);
-            }
-
-            // Verificar tamanho máximo da assinatura
-            $maxSize = config('eula.max_signature_size', 1048576);
-            if (strlen($imageData) > $maxSize) {
-                Log::warning('Signature file too large', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'signature_size' => strlen($imageData),
-                    'ip' => request()->ip()
-                ]);
-
-                $maxSizeMB = round($maxSize / 1048576, 1);
-                return response()->json([
-                    'success' => false,
-                    'message' => "Assinatura muito grande. Máximo permitido: {$maxSizeMB}MB."
-                ], 400);
-            }
-
-            // Processar metadados da assinatura
-            $metadata = [];
-            if ($signatureMetadata) {
-                try {
-                    $metadata = json_decode($signatureMetadata, true);
-                    $metadata['ip_address'] = request()->ip();
-                    $metadata['timestamp'] = now()->toIso8601String();
-                    
-                    Log::info('Signature metadata captured', [
-                        'checkout_acceptance_id' => $acceptance->id,
-                        'total_strokes' => $metadata['totalStrokes'] ?? 0,
-                        'device_type' => $metadata['device']['deviceType'] ?? 'unknown',
-                        'ip' => $metadata['ip_address']
-                    ]);
-                } catch (\Throwable $metadataError) {
-                    Log::warning('Error parsing signature metadata', [
-                        'error' => $metadataError->getMessage(),
-                        'checkout_acceptance_id' => $acceptance->id
-                    ]);
-                }
-            }
-            
-            // Gerar nome único para arquivo
-            $filename = 'signature_' . $acceptance->id . '_' . time() . '.png';
-            $signaturePath = 'signatures/' . $filename;
-
-            // Salvar arquivo de assinatura
-            try {
-                // Usar Storage facade com path relativo ao disk root (storage_path())
-                // Isso garante gravação no volume Docker via symlink storage/private_uploads
-                $storageRelPath = 'private_uploads/signatures';
-                
-                if (!\Storage::exists($storageRelPath)) {
-                    \Storage::makeDirectory($storageRelPath, 0775);
-                    Log::info('Created signatures directory via Storage facade', ['path' => $storageRelPath]);
-                }
-                
-                // Salvar arquivo via Storage facade
-                \Storage::put($storageRelPath . '/' . $filename, $imageData);
-                
-                Log::info('Signature file saved successfully', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'filename' => $filename,
-                    'file_size' => strlen($imageData),
-                    'metadata_saved_to_db' => !empty($metadata),
-                    'ip' => request()->ip()
-                ]);
-                
-            } catch (\Throwable $storageError) {
-                Log::error('Error saving signature file', [
-                    'error' => $storageError->getMessage(),
-                    'trace' => $storageError->getTraceAsString(),
-                    'filename' => $filename,
-                    'storage_path' => $storagePath ?? 'undefined'
-                ]);
-                
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Erro ao salvar assinatura: ' . $storageError->getMessage()
-                ], 500);
-            }
-
-            // Processar aceite completo usando o método do modelo
-            $item = $acceptance->checkoutable;
-            $eula = $this->getEulaText($item);
-            
-            Log::info('Processing acceptance', [
-                'checkout_acceptance_id' => $acceptance->id,
-                'item_type' => get_class($item),
-                'item_id' => $item->id,
-                'has_eula' => !empty($eula),
-                'signature_filename' => $filename
-            ]);
-            
-            // Processar aceite de forma simplificada
-            try {
-                // Atualizar campos básicos primeiro
-                $acceptance->accepted_at = now();
-                $acceptance->signature_filename = $filename;
-                
-                // Salvar metadados no banco de dados
-                if (!empty($metadata)) {
-                    // Salvar coordenadas GPS
-                    if (isset($metadata['geolocation']['latitude']) && $metadata['geolocation']['latitude'] !== null) {
-                        $acceptance->signature_latitude = $metadata['geolocation']['latitude'];
-                        $acceptance->signature_longitude = $metadata['geolocation']['longitude'];
-                    }
-                    
-                    // Salvar tipo de dispositivo
-                    if (isset($metadata['device']['deviceType'])) {
-                        $acceptance->signature_device_type = $metadata['device']['deviceType'];
-                    }
-                    
-                    // Salvar IP
-                    if (isset($metadata['ip_address'])) {
-                        $acceptance->signature_ip = $metadata['ip_address'];
-                    }
-                }
-                
-                $acceptance->save();
-                
-                Log::info('Basic acceptance data updated', [
-                    'checkout_acceptance_id' => $acceptance->id,
-                    'accepted_at' => $acceptance->accepted_at,
-                    'signature_filename' => $acceptance->signature_filename,
-                    'signature_latitude' => $acceptance->signature_latitude ?? null,
-                    'signature_longitude' => $acceptance->signature_longitude ?? null,
-                    'signature_device_type' => $acceptance->signature_device_type ?? null,
-                    'signature_ip' => $acceptance->signature_ip ?? null
-                ]);
-                
-                // Tentar chamar método accept() se EULA existe
-                if ($eula) {
-                    try {
-                        $acceptance->accept($filename, $eula);
-                        Log::info('Full acceptance processed with EULA', [
-                            'checkout_acceptance_id' => $acceptance->id
-                        ]);
-                    } catch (\Throwable $eulaError) {
-                        Log::warning('Error in accept() method, but basic data saved', [
-                            'error' => $eulaError->getMessage(),
-                            'checkout_acceptance_id' => $acceptance->id
-                        ]);
-                        // Continue - dados básicos já foram salvos
-                    }
-                } else {
-                    Log::info('Acceptance processed without EULA', [
-                        'checkout_acceptance_id' => $acceptance->id
-                    ]);
-                }
-                
-            } catch (\Throwable $acceptError) {
-                Log::error('Error processing acceptance', [
-                    'error' => $acceptError->getMessage(),
-                    'trace' => $acceptError->getTraceAsString(),
-                    'checkout_acceptance_id' => $acceptance->id
-                ]);
-                
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Erro ao processar aceite: ' . $acceptError->getMessage()
-                ], 500);
-            }
-
-            // Invalidar token: token = null, token_expires_at = null
-            try {
-                $acceptance->token = null;
-                $acceptance->token_expires_at = null;
-                $acceptance->save();
-                
-                Log::info('Token invalidated successfully', [
-                    'checkout_acceptance_id' => $acceptance->id
-                ]);
-            } catch (\Throwable $tokenError) {
-                Log::error('Error invalidating token', [
-                    'error' => $tokenError->getMessage(),
-                    'checkout_acceptance_id' => $acceptance->id
-                ]);
-                // Continue mesmo se falhar - o importante é que a assinatura foi processada
-            }
-
-            Log::info('EULA signature completed successfully', [
-                'checkout_acceptance_id' => $acceptance->id,
-                'user_id' => $acceptance->assignedTo?->id,
-                'user_name' => $acceptance->assignedTo?->getFullNameAttribute(),
-                'item_type' => get_class($item),
-                'item_id' => $item->id,
-                'signature_filename' => $filename,
-                'ip' => request()->ip()
-            ]);
-
-            // Registrar assinatura completa no actionlog
-            try {
-                $this->logAction($acceptance, 'eula_signature_completed', 'Assinatura digital do termo EULA finalizada com sucesso');
-            } catch (\Throwable $logError) {
-                Log::error('Error logging action', [
-                    'error' => $logError->getMessage(),
-                    'checkout_acceptance_id' => $acceptance->id
-                ]);
-                // Continue mesmo se o log falhar
-            }
-
-            // Redirecionar para página de sucesso
-            Log::info('EULA signature process completed successfully', [
-                'checkout_acceptance_id' => $acceptance->id,
-                'user_id' => $acceptance->assignedTo?->id,
-                'signature_filename' => $filename,
-                'ip' => request()->ip()
-            ]);
-            
-            return response()->json([
-                'success' => true,
-                'message' => 'Assinatura processada com sucesso!',
-                'redirect_url' => route('eula.success', ['token' => $token])
-            ]);
-            
-        } catch (\Throwable $e) {
-            Log::error('Error in processSignature', [
-                'token' => substr($token, 0, 8) . '...',
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-                'ip' => request()->ip()
-            ]);
-
-            return response()->json([
-                'success' => false,
-                'message' => 'Erro interno do sistema.'
-            ], 500);
+        $acceptance = $this->validateToken($token);
+        if (!$acceptance) {
+            return response()->json(['message' => 'Link inválido ou expirado.'], 400);
         }
+
+        $key = $this->sessionKey($token);
+        $agreed = $request->session()->get($key.'.agreed');
+        abort_unless($this->verified($acceptance, $token) && $agreed, 403);
+
+        $maxBytes = config('eula.max_signature_size', 1048576);
+        $request->validate([
+            'signature_data' => ['required', 'string', 'regex:/^data:image\/png;base64,/', 'max:'.(24 + 4 * ceil($maxBytes / 3))],
+            'signature_metadata' => 'nullable|string|json',
+        ]);
+        $image = base64_decode(substr($request->signature_data, strlen('data:image/png;base64,')), true);
+        $size = $image ? @getimagesizefromstring($image) : false;
+        if (!$size || $size[2] !== IMAGETYPE_PNG || strlen($image) > $maxBytes
+            || $size[0] > 4096 || $size[1] > 2048 || !@imagecreatefromstring($image)) {
+            return response()->json(['message' => 'Assinatura inválida.'], 422);
+        }
+
+        $metadata = json_decode($request->signature_metadata ?? '{}', true);
+        $filename = 'signature_'.$acceptance->id.'_'.Str::uuid().'.png';
+        $signaturePath = 'private_uploads/signatures/'.$filename;
+        $pdfPath = null;
+        try {
+            $signed = DB::transaction(function () use ($acceptance, $token, $agreed, $image, $metadata, $filename, $signaturePath, &$pdfPath) {
+                $record = CheckoutAcceptance::pending()->lockForUpdate()->find($acceptance->id);
+                abort_unless($record && $record->isTokenValid() && hash_equals($record->token, $token)
+                    && $this->verified($record, $token), 409);
+
+                $text = $this->getEulaText($record->checkoutable);
+                abort_unless(hash_equals($agreed, $this->termsHash($record, $text)), 409);
+
+                $record->token = hash('sha256', $token);
+                $record->token_expires_at = null;
+                $record->signature_ip = request()->ip();
+                $record->signature_device_type = data_get($metadata, 'device.deviceType');
+                $record->signature_latitude = data_get($metadata, 'geolocation.latitude');
+                $record->signature_longitude = data_get($metadata, 'geolocation.longitude');
+                $record->accept($filename, $text);
+
+                $pdfPath = $this->receiptPath($record);
+                $pdf = $this->generateAcceptancePdf($record, $image);
+                if (!Storage::put($signaturePath, $image) || !Storage::put($pdfPath, $pdf)) {
+                    throw new \RuntimeException('Falha ao armazenar a assinatura ou o comprovante.');
+                }
+
+                return $record;
+            });
+        } catch (\Throwable $error) {
+            if ($pdfPath) {
+                Storage::delete([$signaturePath, $pdfPath]);
+            }
+            throw $error;
+        }
+
+        $request->session()->forget([$key.'.agreed', $key.'.shown']);
+        $this->logAction($signed, 'eula_signature_completed', 'Assinatura digital do termo EULA finalizada com sucesso');
+
+        return response()->json([
+            'success' => true,
+            'redirect_url' => route('eula.sign.step1', $token),
+        ]);
     }
 
     /**
@@ -808,9 +514,9 @@ class PublicEulaController extends Controller
             'ip' => request()->ip()
         ]);
 
-        $acceptance = CheckoutAcceptance::where('token', $token)->first();
+        $acceptance = CheckoutAcceptance::pending()->where('token', $token)->first();
         
-        if (!$acceptance) {
+        if (!$acceptance || !hash_equals($acceptance->token, $token)) {
             Log::warning('Token not found in database', [
                 'token' => substr($token, 0, 8) . '...',
                 'ip' => request()->ip(),
@@ -900,14 +606,6 @@ class PublicEulaController extends Controller
         $errors = [];
         $valid = true;
         
-        Log::debug('validateUserData started', [
-            'inputCpf' => $inputCpf,
-            'inputName' => $inputName,
-            'user->employee_num' => $user->employee_num,
-            'user->first_name' => $user->first_name,
-            'user->last_name' => $user->last_name
-        ]);
-
         // Validate CPF against user's employee number
         if (!$this->validateCpf($inputCpf, $user->employee_num)) {
             $errors['cpf'] = 'CPF não confere com o usuário do termo.';
@@ -969,15 +667,6 @@ class PublicEulaController extends Controller
         $inputNameNormalized = $this->normalizeName($inputName);
         $userNameNormalized = $this->normalizeName($userName);
         
-        // Log para debug
-        Log::info('Name validation attempt', [
-            'input_name' => $inputName,
-            'user_name' => $userName,
-            'input_normalized' => $inputNameNormalized,
-            'user_normalized' => $userNameNormalized,
-            'match' => $inputNameNormalized === $userNameNormalized
-        ]);
-        
         return $inputNameNormalized === $userNameNormalized;
     }
 
@@ -1022,37 +711,69 @@ class PublicEulaController extends Controller
         return trim($name);
     }
 
-    /**
-     * Show success page after signature completion
-     */
+    private function sessionKey(string $token): string
+    {
+        return 'eula.'.hash('sha256', $token);
+    }
+
+    private function verified(CheckoutAcceptance $acceptance, string $token): bool
+    {
+        return $acceptance->assigned_to_id !== null
+            && session($this->sessionKey($token).'.user') === $acceptance->assigned_to_id;
+    }
+
+    private function termsHash(CheckoutAcceptance $acceptance, string $text): string
+    {
+        return hash('sha256', implode('|', [
+            $acceptance->checkoutable_type, $acceptance->checkoutable_id, $text,
+        ]));
+    }
+
+    // A completed link is a receipt locator only. It cannot validate as a signing token.
+    private function signedAcceptance(?string $token): ?CheckoutAcceptance
+    {
+        if (!$token) {
+            return null;
+        }
+
+        return CheckoutAcceptance::completed()->whereNull('declined_at')
+            ->where('token', hash('sha256', $token))->first();
+    }
+
     public function showSuccess($token = null)
     {
-        try {
-            Log::info('Accessing success page', [
-                'token' => $token ? substr($token, 0, 8) . '...' : 'null',
-                'ip' => request()->ip(),
-                'user_agent' => request()->userAgent()
-            ]);
+        $acceptance = $this->signedAcceptance($token);
+        abort_unless($acceptance, 404);
 
-            return view('public.eula.success', [
-                'message' => 'Termo assinado com sucesso!',
-                'type' => 'accept',
-                'token' => $token
-            ]);
-            
-        } catch (\Exception $e) {
-            Log::error('Error in showSuccess', [
-                'token' => $token ? substr($token, 0, 8) . '...' : 'null',
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-                'ip' => request()->ip()
-            ]);
-            
-            return view('public.eula.error', [
-                'message' => 'Erro interno do sistema. Tente novamente.',
-                'error_code' => 'SUCCESS_ERROR'
-            ]);
-        }
+        return $this->receipt($acceptance, $token);
+    }
+
+    private function receipt(CheckoutAcceptance $acceptance, string $token)
+    {
+        return response()->view('public.eula.success', [
+            'token' => $token,
+            'acceptance' => $acceptance,
+            'verified' => $this->verified($acceptance, $token),
+        ])->withHeaders(['Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer']);
+    }
+
+    public function download($token)
+    {
+        $acceptance = $this->signedAcceptance($token);
+        abort_unless($acceptance, 404);
+        abort_unless($this->verified($acceptance, $token), 403);
+        $path = $this->receiptPath($acceptance);
+        abort_unless(Storage::exists($path), 404);
+
+        return Storage::download($path, 'termo-assinado-'.$acceptance->id.'.pdf', [
+            'Content-Type' => 'application/pdf',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    private function receiptPath(CheckoutAcceptance $acceptance): string
+    {
+        return 'private_uploads/eula-receipts/'.basename($acceptance->signature_filename, '.png').'.pdf';
     }
 
     /**
@@ -1210,18 +931,30 @@ Data: " . now()->format('d/m/Y') . "
 Ao assinar digitalmente este documento, confirmo que li, compreendi e concordo com todos os termos acima descritos.";
     }
 
-    /**
-     * Generate acceptance PDF using existing Snipe-IT logic
-     */
-    private function generateAcceptancePdf($acceptance)
+    private function generateAcceptancePdf(CheckoutAcceptance $signature, string $image): string
     {
-        try {
-            Log::info("PDF generation handled by accept() method for checkout_acceptance ID: {$acceptance->id}");
-            // PDF generation is already handled by the accept() method in the model
-            // No additional processing needed here
-            
-        } catch (\Exception $e) {
-            Log::error('Error in PDF generation: ' . $e->getMessage());
+        // Freeze the same text and item data at signature time. Never fetch remote images.
+        $parser = new \Parsedown();
+        $parser->setSafeMode(true);
+        $eulaText = preg_replace('/<img\b[^>]*>/i', '', $parser->text($signature->stored_eula));
+        $html = view('reports.pdf.eula-signature', compact('signature', 'eulaText'))->render();
+
+        $pdf = new \TCPDF('P', 'mm', 'A4', true, 'UTF-8', false);
+        $pdf->setPrintHeader(false);
+        $pdf->SetTitle('Termo assinado #'.$signature->id);
+        $pdf->SetMargins(15, 15, 15);
+        $pdf->SetAutoPageBreak(true, 20);
+        $pdf->AddPage();
+        $pdf->writeHTML($html);
+        if ($pdf->GetY() > 220) {
+            $pdf->AddPage();
         }
+        $pdf->SetFont('helvetica', 'B', 10);
+        $pdf->Cell(0, 8, 'Assinatura do responsável', 0, 1);
+        [$width, $height] = getimagesizefromstring($image);
+        $scale = min(110 / $width, 42 / $height);
+        $pdf->Image('@'.$image, 15, $pdf->GetY(), $width * $scale, $height * $scale, 'PNG');
+
+        return $pdf->Output('', 'S');
     }
 }

@@ -28,45 +28,35 @@
             <i class="fa fa-check-circle fa-5x text-success"></i>
         </div>
         
-        <h4 class="text-success" style="margin-top: 20px;">
-            Termo de Aceite Assinado Digitalmente
-        </h4>
-        
-        <p class="lead">
-            Seu termo de aceite foi assinado digitalmente e processado com sucesso.
-        </p>
-        
-        <div class="alert alert-info">
-            <i class="fa fa-info-circle"></i>
-            <strong>Próximos passos:</strong><br>
-            &bull; O equipamento será liberado para uso conforme os termos aceitos<br>
-            &bull; Você receberá uma confirmação por email em breve<br>
-            &bull; O registro foi salvo no sistema para auditoria
-        </div>
-        
-        @if(isset($pdfUrl) && !empty($pdfUrl))
-        <div class="download-section" style="margin-top: 30px;">
-            <h5><i class="fa fa-file-pdf-o"></i> Comprovante de Assinatura</h5>
-            <p>Baixe uma cópia do termo assinado para seus registros:</p>
-            <a href="{{ $pdfUrl }}" class="btn btn-primary btn-lg" target="_blank">
-                <i class="fa fa-download"></i>
-                Baixar PDF do Termo Assinado
+        <h4 class="text-success">Termo já assinado</h4>
+        @if($verified)
+            <p>Assinatura registrada em
+                <strong>{{ $acceptance->accepted_at->timezone('America/Sao_Paulo')->format('d/m/Y H:i:s') }}</strong>
+                (horário de Brasília).
+            </p>
+            <p>Registro #{{ $acceptance->id }}</p>
+            <a class="btn btn-primary btn-lg" href="{{ route('eula.sign.pdf', $token) }}">
+                <i class="fa fa-download"></i> Baixar termo assinado (PDF)
             </a>
-        </div>
+            <p class="help-block">Guarde este link para baixar outra cópia quando precisar.</p>
+        @else
+            <p>Não é preciso assinar novamente. Confirme seus dados para baixar o PDF.</p>
+            @if($errors->any())
+                <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
+            @endif
+            <form class="text-left" method="POST" action="{{ route('eula.sign.validate', $token) }}">
+                @csrf
+                <div class="form-group">
+                    <label for="cpf">CPF</label>
+                    <input class="form-control" id="cpf" name="cpf" inputmode="numeric" maxlength="14" required>
+                </div>
+                <div class="form-group">
+                    <label for="full_name">Nome completo</label>
+                    <input class="form-control" id="full_name" name="full_name" autocomplete="name" required>
+                </div>
+                <button class="btn btn-primary btn-lg" type="submit">Confirmar dados</button>
+            </form>
         @endif
-        
-        <div class="completion-info" style="margin-top: 30px; padding-top: 20px; border-top: 1px solid #eee;">
-            <small class="text-muted">
-                <i class="fa fa-clock-o"></i>
-                Assinatura processada em <?php echo date('d/m/Y H:i:s'); ?>
-            </small>
-        </div>
-        
-        <div class="final-actions" style="margin-top: 30px;">
-            <button onclick="window.close()" class="btn btn-default btn-lg">
-                <i class="fa fa-times"></i> Fechar Janela
-            </button>
-        </div>
     </div>
 </div>
 
@@ -86,20 +76,6 @@
     margin: 20px 0;
 }
 
-.download-section {
-    background-color: #f8f9fa;
-    padding: 20px;
-    border-radius: 5px;
-    border: 1px solid #dee2e6;
-}
-
-.completion-info {
-    font-size: 0.9em;
-}
-
-.final-actions .btn {
-    min-width: 200px;
-}
 
 /* Garantir que o container esteja sempre centralizado */
 .eula-container {
@@ -119,15 +95,9 @@
         margin-bottom: 10px;
     }
     
-    .final-actions .btn {
-        width: 100%;
-        min-width: auto;
+    .btn-lg {
+        white-space: normal;
     }
-    
-    .download-section {
-        padding: 15px;
-    }
-    
     .panel-body {
         padding: 20px 15px;
     }
