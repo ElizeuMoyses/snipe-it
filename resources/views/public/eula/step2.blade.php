@@ -50,12 +50,12 @@
             <div class="panel-body">
                 <div class="row">
                     <div class="col-md-4">
-                        <strong>Nome do Item:</strong><br>
-                        {{ $item->name ?? 'N/A' }}
+                        <strong>Modelo:</strong><br>
+                        {{ $item->model->name ?? $item->name ?? 'N/A' }}
                     </div>
                     <div class="col-md-4">
                         <strong>Categoria:</strong><br>
-                        {{ $item->model->category->name ?? 'N/A' }}
+                        {{ $item->model->category->name ?? $item->category->name ?? 'N/A' }}
                     </div>
                     <div class="col-md-4">
                         <strong>Tag do Ativo:</strong><br>
@@ -106,33 +106,11 @@
                         <small class="help-block">Você deve marcar esta opção para prosseguir com a assinatura</small>
                     </div>
 
-                    {{-- Information box --}}
-                    <div class="alert alert-warning">
-                        <i class="fa fa-exclamation-triangle"></i>
-                        <strong>Atenção:</strong> Ao concordar com os termos, você será direcionado para a etapa de assinatura digital. 
-                        Se não concordar, o processo será finalizado e registrado como recusado.
-                    </div>
-
-                    {{-- Action buttons --}}
                     <div class="form-group text-center">
-                        <div class="btn-group" role="group">
-                            <button type="button" 
-                                    name="action" 
-                                    value="decline" 
-                                    class="btn btn-danger btn-lg"
-                                    id="declineBtn">
-                                <i class="fa fa-times"></i> Não Concordo
-                            </button>
-                            
-                            <button type="button" 
-                                    name="action" 
-                                    value="accept" 
-                                    class="btn btn-success btn-lg" 
-                                    id="acceptBtn"
-                                    disabled>
-                                <i class="fa fa-check"></i> Concordo
-                            </button>
-                        </div>
+                        <input type="hidden" name="action" value="accept">
+                        <button type="submit" class="btn btn-success btn-lg" id="acceptBtn" disabled>
+                            Continuar para assinatura <i class="fa fa-arrow-right"></i>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -142,74 +120,11 @@
 @endsection
 
 @push('js')
-<script>
+<script nonce="{{ csrf_token() }}">
 $(document).ready(function() {
-    // Enable/disable accept button based on checkbox
     $('#agreeCheckbox').on('change', function() {
-        const isChecked = $(this).is(':checked');
-        $('#acceptBtn').prop('disabled', !isChecked);
-        
-        if (isChecked) {
-            $('#acceptBtn').removeClass('btn-default').addClass('btn-success');
-        } else {
-            $('#acceptBtn').removeClass('btn-success').addClass('btn-default');
-        }
-    });
-
-    // Function to submit form with specific action (mobile-friendly)
-    function submitFormWithAction(action) {
-        console.log('Submitting form with action:', {
-            action: action,
-            checkboxChecked: $('#agreeCheckbox').is(':checked'),
-            isMobile: /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent),
-            userAgent: navigator.userAgent
-        });
-        
-        // Remove any existing action input
-        $('input[name="action"]').remove();
-        
-        // Create a hidden input with the action value
-        $('<input>').attr({
-            type: 'hidden',
-            name: 'action',
-            value: action
-        }).appendTo('#eulaForm');
-        
-        // Submit the form
-        $('#eulaForm')[0].submit();
-    }
-    
-    // Accept button click handler
-    $('#acceptBtn').on('click touchend', function(e) {
-        e.preventDefault();
-        
-        // Check if checkbox is checked
-        if (!$('#agreeCheckbox').is(':checked')) {
-            alert('Você deve marcar a opção "Li e concordo com os termos acima" para prosseguir.');
-            return false;
-        }
-        
-        // Show loading state
-        $(this).prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Processando...');
-        
-        // Submit form
-        submitFormWithAction('accept');
-    });
-    
-    // Decline button click handler
-    $('#declineBtn').on('click touchend', function(e) {
-        e.preventDefault();
-        
-        if (!confirm('Tem certeza que deseja recusar este termo? Esta ação não poderá ser desfeita.')) {
-            return false;
-        }
-        
-        // Show loading state
-        $(this).prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Processando...');
-        
-        // Submit form
-        submitFormWithAction('decline');
-    });
+        $('#acceptBtn').prop('disabled', !this.checked);
+    }).trigger('change');
 
     // Scroll to top of EULA content when page loads
     $('.eula-content').scrollTop(0);
@@ -364,7 +279,7 @@ $(document).ready(function() {
     100% { background-color: transparent; }
 }
 
-.btn-group .btn {
+#acceptBtn {
     margin: 0 10px;
     min-height: 44px; /* iOS recommended touch target size */
     touch-action: manipulation; /* Improve touch responsiveness */
@@ -372,13 +287,7 @@ $(document).ready(function() {
 
 /* Mobile-specific improvements */
 @media (max-width: 768px) {
-    .btn-group {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-    }
-    
-    .btn-group .btn {
+    #acceptBtn {
         margin: 0;
         width: 100%;
         font-size: 16px; /* Prevent zoom on iOS */

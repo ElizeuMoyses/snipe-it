@@ -862,6 +862,7 @@ Route::prefix('eula')->name('eula.')->group(function () {
     Route::get('sign/{token}', [PublicEulaController::class, 'showStep1'])->name('sign.step1');
     Route::get('sign/{token}/eula', [PublicEulaController::class, 'showStep2'])->name('sign.step2');
     Route::get('sign/{token}/signature', [PublicEulaController::class, 'showStep3'])->name('sign.step3');
+    Route::get('sign/{token}/pdf', [PublicEulaController::class, 'download'])->name('sign.pdf');
     Route::get('success/{token?}', [PublicEulaController::class, 'showSuccess'])->name('success');
     Route::post('sign/{token}/validate', [PublicEulaController::class, 'validateStep1'])->name('sign.validate');
     Route::post('sign/{token}/accept', [PublicEulaController::class, 'processStep2'])->name('sign.accept');

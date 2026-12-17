@@ -108,7 +108,7 @@
 @endsection
 
 @push('js')
-<script>
+<script nonce="{{ csrf_token() }}">
 $(document).ready(function() {
     const canvas = document.getElementById('signaturePad');
     const placeholder = document.getElementById('signaturePlaceholder');
@@ -120,8 +120,6 @@ $(document).ready(function() {
     let signatureHistory = [];
     let isDrawing = false;
     let activeStroke = null;
-    let emptyCanvasSnapshot = null;
-    let resizeTimeout;
     const signatureMetadata = {
         startTime: null,
         endTime: null,
@@ -192,21 +190,26 @@ $(document).ready(function() {
         activeStroke = null;
     }
 
+    // Keep an unscaled copy. The bundled fromDataURL divides by the device
+    // pixel ratio, which progressively shrinks a restored mobile signature.
     function captureSignatureSnapshot() {
-        if (!signaturePad) {
+        if (!signatureMetadata.strokes.length) {
             return null;
         }
-
-        const snapshot = signaturePad.toDataURL('image/png', 0.9);
-
-        return snapshot === emptyCanvasSnapshot ? null : snapshot;
+        const snapshot = document.createElement('canvas');
+        snapshot.width = canvas.width;
+        snapshot.height = canvas.height;
+        snapshot.getContext('2d').drawImage(canvas, 0, 0);
+        return snapshot;
     }
 
     function restoreSignatureSnapshot(snapshot) {
         signaturePad.clear();
-
         if (snapshot) {
-            signaturePad.fromDataURL(snapshot);
+            const scale = Math.min(canvas.width / snapshot.width, canvas.height / snapshot.height);
+            const width = snapshot.width * scale;
+            const height = snapshot.height * scale;
+            canvas.getContext('2d').drawImage(snapshot, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
         }
     }
 
@@ -247,67 +250,22 @@ $(document).ready(function() {
         console.warn(signatureMetadata.geolocation.error);
     }
 
-    function setupCanvas() {
-        const container = document.getElementById('canvasContainer');
-        const signatureWrapper = document.querySelector('.signature-wrapper');
-        const eulaContainer = document.querySelector('.eula-container');
-        const containerWidth = container.clientWidth;
-        const wrapperWidth = signatureWrapper ? signatureWrapper.clientWidth : 0;
-        const eulaContainerWidth = eulaContainer ? eulaContainer.clientWidth : 0;
-        const windowWidth = window.innerWidth;
-        const windowHeight = window.innerHeight;
-
-        console.log('Container widths:', {
-            canvasContainer: containerWidth,
-            signatureWrapper: wrapperWidth,
-            eulaContainer: eulaContainerWidth,
-            window: windowWidth
-        });
-
-        const effectiveWidth = Math.max(containerWidth, wrapperWidth * 0.95);
-        let canvasWidth;
-        let canvasHeight;
-        const isMobile = windowWidth <= 768;
-        const isLandscape = windowWidth > windowHeight;
-
-        if (isMobile) {
-            if (isLandscape) {
-                canvasWidth = Math.min(windowWidth - 60, 700);
-                canvasHeight = Math.min(200, windowHeight * 0.3);
-            } else {
-                canvasWidth = Math.min(effectiveWidth - 20, windowWidth - 40);
-                canvasHeight = Math.min(300, canvasWidth * 0.7);
-            }
-        } else if (effectiveWidth <= 1024) {
-            canvasWidth = effectiveWidth - 40;
-            canvasHeight = 400;
-        } else if (effectiveWidth <= 1400) {
-            canvasWidth = effectiveWidth - 60;
-            canvasHeight = 500;
-        } else {
-            canvasWidth = effectiveWidth - 80;
-            canvasHeight = 550;
+    const container = document.getElementById('canvasContainer');
+    function fitCanvas() {
+        const width = container.clientWidth;
+        if (!width || isDrawing || (signaturePad && width === canvas.width)) {
+            return;
         }
-
-        canvasWidth = Math.max(canvasWidth, 300);
-        canvasHeight = Math.max(canvasHeight, 150);
-
-        canvas.width = canvasWidth;
-        canvas.height = canvasHeight;
-        canvas.style.width = canvasWidth + 'px';
-        canvas.style.height = canvasHeight + 'px';
-
-        console.log('Canvas setup:', {
-            containerWidth: containerWidth,
-            effectiveWidth: effectiveWidth,
-            windowWidth: windowWidth,
-            windowHeight: windowHeight,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight,
-            isMobile: isMobile,
-            isLandscape: isLandscape,
-            deviceType: isMobile ? (isLandscape ? 'mobile-landscape' : 'mobile-portrait') : 'desktop'
-        });
+        const snapshot = captureSignatureSnapshot();
+        canvas.width = width;
+        canvas.height = Math.round(Math.min(500, Math.max(180, width * 0.65)));
+        if (!signaturePad) {
+            initSignaturePad();
+        }
+        if (signaturePad) {
+            restoreSignatureSnapshot(snapshot);
+            updateSignatureStatus();
+        }
     }
 
     function handleSignatureBegin(event) {
@@ -362,7 +320,7 @@ $(document).ready(function() {
         updateSignatureStatus();
         isDrawing = false;
         activeStroke = null;
-
+        fitCanvas();
         console.log('Stroke completed. Total strokes:', signatureMetadata.strokes.length);
     }
 
@@ -390,8 +348,6 @@ $(document).ready(function() {
             onBegin: handleSignatureBegin,
             onEnd: handleSignatureEnd
         });
-
-        emptyCanvasSnapshot = signaturePad.toDataURL('image/png', 0.9);
     }
 
     function updateSignatureStatus() {
@@ -406,7 +362,7 @@ $(document).ready(function() {
             return;
         }
 
-        const isEmpty = signaturePad.isEmpty();
+        const isEmpty = signatureMetadata.strokes.length === 0;
 
         if (isEmpty) {
             statusElement.innerHTML = '<i class="fa fa-exclamation-circle text-warning"></i> Assinatura necessária';
@@ -471,39 +427,11 @@ $(document).ready(function() {
         updateSignatureStatus();
     });
 
-    function initialize() {
-        setupCanvas();
-        initSignaturePad();
-        updateSignatureStatus();
-    }
-
-    setTimeout(function() {
-        initialize();
-    }, 100);
-
-    function handleResize() {
-        clearTimeout(resizeTimeout);
-        resizeTimeout = setTimeout(function() {
-            const signatureSnapshot = captureSignatureSnapshot();
-
-            console.log('Handling resize/orientation change');
-
-            initialize();
-
-            if (signaturePad && signatureSnapshot) {
-                restoreSignatureSnapshot(signatureSnapshot);
-                updateSignatureStatus();
-            }
-        }, 400);
-    }
-
-    $(window).on('resize orientationchange', handleResize);
-
-    if (screen && screen.orientation && typeof screen.orientation.addEventListener === 'function') {
-        screen.orientation.addEventListener('change', function() {
-            console.log('Screen orientation changed to:', screen.orientation.angle);
-            setTimeout(handleResize, 500);
-        });
+    fitCanvas();
+    if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(fitCanvas).observe(container);
+    } else {
+        window.addEventListener('resize', fitCanvas);
     }
 
     $('#finalizeSignature').on('click', function(e) {
@@ -511,7 +439,7 @@ $(document).ready(function() {
 
         $('#signatureError').hide();
 
-        if (!signaturePad || signaturePad.isEmpty()) {
+        if (!signaturePad || isDrawing || !signatureMetadata.strokes.length) {
             $('#errorMessage').text('Por favor, assine no campo acima antes de continuar.');
             $('#signatureError').show();
             $('html, body').animate({
@@ -645,6 +573,7 @@ $(document).ready(function() {
     box-shadow: 0 6px 12px rgba(0,0,0,0.15);
     overflow: hidden;
     width: 100%;
+    min-width: 0;
     max-width: 100%;
     display: block;
     transition: border-color 0.3s ease;
@@ -751,7 +680,7 @@ $(document).ready(function() {
     
     .signature-canvas-container {
         border-width: 2px;
-        margin: 0 5px;
+        margin: 0;
         border-radius: 8px;
     }
     
