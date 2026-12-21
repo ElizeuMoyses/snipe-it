@@ -294,6 +294,27 @@ class LicenseSeatUpdateTest extends TestCase
         ]);
     }
 
+    public function test_removing_the_asset_from_a_seat_with_a_user_keeps_the_user_as_the_target()
+    {
+        $asset = Asset::factory()->create();
+        $user = User::factory()->create();
+        $seat = LicenseSeat::factory()->assignedToAsset($asset)->create(['assigned_to' => $user->id]);
+
+        $this->actingAsForApi(User::factory()->checkoutLicenses()->create())
+            ->patchJson($this->route($seat), ['asset_id' => null])
+            ->assertStatusMessageIs('success');
+
+        $this->assertNull($seat->fresh()->asset_id);
+        $this->assertEquals($user->id, $seat->fresh()->assigned_to);
+        $this->assertDatabaseHas('action_logs', [
+            'action_type' => 'checkout',
+            'item_type' => License::class,
+            'item_id' => $seat->license_id,
+            'target_type' => User::class,
+            'target_id' => $user->id,
+        ]);
+    }
+
     public function test_license_seat_checked_out_to_user_can_be_checked_in_when_updating()
     {
         $user = User::factory()->create();
