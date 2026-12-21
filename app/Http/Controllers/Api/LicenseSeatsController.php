@@ -162,21 +162,11 @@ class LicenseSeatsController extends Controller
         // 2. are they cleared? if yes then this is a checkin operation
         $is_checkin = ($assignmentTouched && $licenseSeat->assigned_to === null && $licenseSeat->asset_id === null);
         $target = null;
-
-        // the logging functions expect only one "target". if both asset and user are present in the request,
-        // we simply let assets take precedence over users...
-        if ($licenseSeat->isDirty('assigned_to')) {
-            $target = $is_checkin ? $oldUser : User::find($licenseSeat->assigned_to);
-        }
-
-        if ($licenseSeat->isDirty('asset_id')) {
-            $target = $is_checkin ? $oldAsset : Asset::find($licenseSeat->asset_id);
-        }
-
-        if ($assignmentTouched && is_null($target)) {
-            // if both asset_id and assigned_to are null then we are "checking-in"
-            // a related model that does not exist (possible purged or bad data).
-            if (! is_null($request->input('asset_id')) || ! is_null($request->input('assigned_to'))) {
+        if ($is_checkin) {
+            $target = $oldAsset ?? $oldUser;
+        } elseif ($assignmentTouched) {
+            $target = $licenseSeat->asset_id !== null ? Asset::find($licenseSeat->asset_id) : User::find($licenseSeat->assigned_to);
+            if ($target === null) {
                 return response()->json(Helper::formatStandardApiResponse('error', null, 'Target not found'));
             }
         }

@@ -94,6 +94,9 @@ class LicenseCheckinController extends Controller
             $return_to = Asset::find($licenseSeat->asset_id);
         }
 
+        // The asset is the assignment target even when its user receives the checkin notification.
+        $logTarget = $licenseSeat->asset ?? $return_to;
+
         // Update the asset data
         $licenseSeat->assigned_to = null;
         $licenseSeat->asset_id = null;
@@ -109,7 +112,7 @@ class LicenseCheckinController extends Controller
 
         // Was the asset updated?
         if ($licenseSeat->save()) {
-            event(new CheckoutableCheckedIn($licenseSeat, $return_to, auth()->user(), $licenseSeat->notes));
+            event(new CheckoutableCheckedIn($licenseSeat, $return_to, auth()->user(), $licenseSeat->notes, logTarget: $logTarget));
 
             return Helper::getRedirectOption($request, $license->id, 'Licenses')
                 ->with('success', trans('admin/licenses/message.checkin.success'));
@@ -139,6 +142,7 @@ class LicenseCheckinController extends Controller
 
         $licenseSeatsByUser = LicenseSeat::where('license_id', '=', $licenseId)
             ->whereNotNull('assigned_to')
+            ->whereNull('asset_id')
             ->with('user', 'license')
             ->get();
 
@@ -163,6 +167,7 @@ class LicenseCheckinController extends Controller
         $license = $licenseSeatsByAsset->first()?->license;
         foreach ($licenseSeatsByAsset as $asset_seat) {
             $asset_seat->asset_id = null;
+            $asset_seat->assigned_to = null;
             if ($license && ! $license->reassignable) {
                 $asset_seat->unreassignable_seat = true;
             }

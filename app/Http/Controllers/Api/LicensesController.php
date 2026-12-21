@@ -8,8 +8,10 @@ use App\Http\Requests\FilterRequest;
 use App\Http\Transformers\ActionlogsTransformer;
 use App\Http\Transformers\LicensesTransformer;
 use App\Http\Transformers\SelectlistTransformer;
+use App\Models\Actionlog;
 use App\Models\License;
 use App\Models\Setting;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -282,8 +284,39 @@ class LicensesController extends Controller
     public function history(Request $request, License $license): JsonResponse|array
     {
         $this->authorize('history', $license);
-        $history = $license->getHistory($request);
 
-        return response()->json((new ActionlogsTransformer)->transformActionlogs($history, $history->count()), 200, ['Content-Type' => 'application/json;charset=utf8'], JSON_UNESCAPED_UNICODE);
+        $query = Actionlog::with('item', 'target', 'location')
+            ->where(fn (Builder $rows) => $rows->whereMorphedTo('item', $license)->orWhereMorphedTo('target', $license));
+
+        if ($request->filled('search')) {
+            $query->where(fn (Builder $rows) => $rows->TextSearch(e($request->input('search'))));
+        }
+
+        foreach (['action_type', 'created_by', 'action_source', 'remote_ip'] as $filter) {
+            if ($request->filled($filter)) {
+                $query->where('action_logs.'.$filter, $request->input($filter));
+            }
+        }
+
+        if ($request->filled('uploads')) {
+            $query->whereNotNull('filename');
+        }
+
+        $sort = $request->input('sort');
+        $order = $request->input('order') === 'asc' ? 'asc' : 'desc';
+        $sortable = ['id', 'created_at', 'target_id', 'accept_signature', 'action_type', 'note', 'remote_ip',
+            'user_agent', 'target_type', 'item_type', 'action_source', 'action_date'];
+
+        if ($sort === 'created_by') {
+            $query->orderByCreatedBy($order);
+        } else {
+            $query->orderBy('action_logs.'.(in_array($sort, $sortable, true) ? $sort : 'created_at'), $order);
+        }
+
+        $total = $query->count();
+        $history = $query->orderBy('action_logs.id', $order)
+            ->skip(max(0, app('api_offset_value')))->take(app('api_limit_value'))->get();
+
+        return response()->json((new ActionlogsTransformer)->transformActionlogs($history, $total), 200, ['Content-Type' => 'application/json;charset=utf8'], JSON_UNESCAPED_UNICODE);
     }
 }

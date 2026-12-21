@@ -33,7 +33,7 @@
                     />
 
                     <x-tabs.files-tab :item="$license" count="{{ $license->uploads()->count() }}"/>
-                    <x-tabs.history-tab count="{{ $license->history()->count() }}" :model="$license"/>
+                    <x-tabs.history-tab count="{{ $license->history()->count() }}" :model="$license" :show_empty="true"/>
                     <x-tabs.upload-tab :item="$license"/>
                 </x-slot:tabnav>
 
@@ -72,7 +72,17 @@
 
                     <!-- start history tab pane -->
                     <x-tabs.pane name="history">
-                        <x-table.history :model="$license" :route="route('api.licenses.history', $license)"/>
+                        @can('update', $license)
+                            <div class="form-group hidden-print">
+                                <button type="button" class="btn btn-default" data-toggle="modal" data-target="#license-comment">
+                                    <x-icon type="note" class="fa-fw" /> {{ trans('admin/licenses/general.history.add_comment') }}
+                                </button>
+                                <button type="button" class="btn btn-default" data-toggle="modal" data-target="#license-audit">
+                                    <x-icon type="audit" class="fa-fw" /> {{ trans('admin/licenses/general.history.record_audit') }}
+                                </button>
+                            </div>
+                        @endcan
+                        <x-table.history :model="$license" :route="route('api.licenses.history', $license)" sort_order="desc"/>
                     </x-tabs.pane>
                     <!-- end history tab pane -->
 
@@ -167,6 +177,19 @@
           ])
 @endcan
 
+@can('update', $license)
+    @include('licenses.history-entry-modal', [
+        'form' => 'comment',
+        'action' => route('licenses.comments.store', $license),
+        'title' => trans('admin/licenses/general.history.add_comment'),
+    ])
+    @include('licenses.history-entry-modal', [
+        'form' => 'audit',
+        'action' => route('licenses.audit.store', $license),
+        'title' => trans('admin/licenses/general.history.record_audit'),
+    ])
+@endcan
+
 @endsection
 
 @section('moar_scripts')
@@ -175,4 +198,18 @@
     @endcan
 
     @include ('partials.bootstrap-table')
+
+    <script nonce="{{ csrf_token() }}">
+        $(function () {
+            if (window.location.hash === '#history') {
+                $('#tab-history').tab('show');
+            }
+
+            @if ($errors->comment->any())
+                $('#license-comment').modal('show');
+            @elseif ($errors->audit->any())
+                $('#license-audit').modal('show');
+            @endif
+        });
+    </script>
 @endsection

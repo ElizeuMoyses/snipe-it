@@ -2,10 +2,11 @@
     'count' => 0,
     'model' => null,
     'class' => false,
+    'show_empty' => false,
 ])
 
 @can('history', $model)
-    @if ($count > 0)
+    @if ($show_empty || $count > 0)
     <x-tabs.nav-item
             :$class
             name="history"

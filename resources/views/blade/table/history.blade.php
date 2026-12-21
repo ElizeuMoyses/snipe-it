@@ -4,6 +4,7 @@
     'presenter' => \App\Presenters\HistoryPresenter::dataTableLayout(),
     'table_header' => trans('general.history'),
     'model' => null,
+    'sort_order' => 'asc',
 ])
 
 
@@ -15,6 +16,7 @@
 
     <x-table
         :$presenter
+        :$sort_order
         show_advanced_search="false"
         api_url="{{ $route }}"
         export_filename="export-history-{{ date('Y-m-d') }}"

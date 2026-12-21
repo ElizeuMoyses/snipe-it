@@ -20,7 +20,7 @@
                             data-side-pagination="server"
                             data-sort-order="asc"
                             id="auditReport"
-                            data-url="{{ route('api.activity.index', ['action_type' => 'audit']) }}"
+                            data-url="{{ route('api.activity.index', ['action_type' => 'audit', 'item_type' => 'asset']) }}"
                             class="table table-striped snipe-table"
                             data-advanced-search="false"
                             data-export-options='{
