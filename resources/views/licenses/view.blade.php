@@ -72,16 +72,6 @@
 
                     <!-- start history tab pane -->
                     <x-tabs.pane name="history">
-                        @can('update', $license)
-                            <div class="form-group hidden-print">
-                                <button type="button" class="btn btn-default" data-toggle="modal" data-target="#license-comment">
-                                    <x-icon type="note" class="fa-fw" /> {{ trans('admin/licenses/general.history.add_comment') }}
-                                </button>
-                                <button type="button" class="btn btn-default" data-toggle="modal" data-target="#license-audit">
-                                    <x-icon type="audit" class="fa-fw" /> {{ trans('admin/licenses/general.history.record_audit') }}
-                                </button>
-                            </div>
-                        @endcan
                         <x-table.history :model="$license" :route="route('api.licenses.history', $license)" sort_order="desc"/>
                     </x-tabs.pane>
                     <!-- end history tab pane -->
@@ -107,6 +97,18 @@
                     <x-slot:buttons>
                         <x-button.edit :item="$license" :route="route('licenses.edit', $license->id)"/>
                         <x-button.clone :item="$license" :route="route('clone/license', $license->id)"/>
+                        @can('update', $license)
+                            <button type="button" class="btn btn-sm btn-theme hidden-print" data-toggle="modal" data-target="#license-comment"
+                                    data-tooltip="true" title="{{ trans('admin/licenses/general.history.add_comment') }}"
+                                    aria-label="{{ trans('admin/licenses/general.history.add_comment') }}">
+                                <x-icon type="note" class="fa-fw"/>
+                            </button>
+                            <button type="button" class="btn btn-sm btn-primary hidden-print" data-toggle="modal" data-target="#license-audit"
+                                    data-tooltip="true" title="{{ trans('admin/licenses/general.history.record_audit') }}"
+                                    aria-label="{{ trans('admin/licenses/general.history.record_audit') }}">
+                                <x-icon type="audit" class="fa-fw"/>
+                            </button>
+                        @endcan
                         <x-button.checkout permission="checkout" :item="$license" :route="route('licenses.checkout', $license->id)" />
 
                         @can('checkout', $license)

@@ -101,10 +101,18 @@ class LicenseHistoryEntryTest extends TestCase
 
         $this->actingAs(User::factory()->viewLicenseHistory()->create())
             ->get($page)->assertOk()->assertSee('id="tab-history"', false)
+            ->assertDontSee('data-target="#license-comment"', false)->assertDontSee('data-target="#license-audit"', false)
             ->assertDontSee('id="license-comment"', false)->assertDontSee('id="license-audit"', false);
 
         $this->actingAs(User::factory()->admin()->create())
             ->get($page)->assertOk()->assertSee('id="tab-history"', false)
+            ->assertSeeInOrder([
+                'href="'.route('licenses.edit', $license).'"',
+                'href="'.route('clone/license', $license->id).'"',
+                'data-target="#license-comment"',
+                'data-target="#license-audit"',
+                'href="'.route('licenses.checkout', $license).'"',
+            ], false)
             ->assertSee(route('licenses.comments.store', $license))->assertSee(route('licenses.audit.store', $license));
     }
 }
