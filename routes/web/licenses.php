@@ -10,6 +10,10 @@ use Tabuna\Breadcrumbs\Trail;
 Route::group(['prefix' => 'licenses', 'middleware' => ['auth']], function () {
     Route::get('{licenseId}/clone', [Licenses\LicensesController::class, 'getClone'])->name('clone/license');
 
+    Route::post('{license}/comments', [Licenses\LicenseHistoryController::class, 'storeComment'])->name('licenses.comments.store');
+    Route::post('{license}/audit', [Licenses\LicenseHistoryController::class, 'storeAudit'])->name('licenses.audit.store');
+
+
     Route::get('{license}/checkout/{seatId?}', [Licenses\LicenseCheckoutController::class, 'create'])
         ->name('licenses.checkout')
         ->breadcrumbs(fn (Trail $trail, License $license) =>

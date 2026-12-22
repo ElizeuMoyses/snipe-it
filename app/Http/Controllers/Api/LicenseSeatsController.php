@@ -145,9 +145,9 @@ class LicenseSeatsController extends Controller
         // attempt to update the license seat
         $licenseSeat->fill($validated);
 
-        // check if this update is a checkin operation
-        // 1. are relevant fields touched at all?
-        $assignmentTouched = $licenseSeat->isDirty('assigned_to') || $licenseSeat->isDirty('asset_id');
+        $userChanged = $licenseSeat->isDirty('assigned_to');
+        $assetChanged = $licenseSeat->isDirty('asset_id');
+        $assignmentTouched = $userChanged || $assetChanged;
         $anythingTouched = $licenseSeat->isDirty();
 
         if (! $anythingTouched) {
@@ -159,41 +159,28 @@ class LicenseSeatsController extends Controller
             return response()->json(Helper::formatStandardApiResponse('error', null, trans('admin/licenses/message.checkout.unavailable')));
         }
 
-        // 2. are they cleared? if yes then this is a checkin operation
-        $is_checkin = ($assignmentTouched && $licenseSeat->assigned_to === null && $licenseSeat->asset_id === null);
+        // Report the changed assignment, giving the asset priority if both targets change.
+        $checkoutToAsset = $assetChanged && $licenseSeat->asset_id !== null;
+        $checkoutToUser = $userChanged && $licenseSeat->assigned_to !== null;
+        $isCheckout = $checkoutToAsset || $checkoutToUser;
         $target = null;
-
-        // the logging functions expect only one "target". if both asset and user are present in the request,
-        // we simply let assets take precedence over users...
-        if ($licenseSeat->isDirty('assigned_to')) {
-            $target = $is_checkin ? $oldUser : User::find($licenseSeat->assigned_to);
-        }
-
-        if ($licenseSeat->isDirty('asset_id')) {
-            $target = $is_checkin ? $oldAsset : Asset::find($licenseSeat->asset_id);
-        }
-
-        if ($assignmentTouched && is_null($target)) {
-            // if both asset_id and assigned_to are null then we are "checking-in"
-            // a related model that does not exist (possible purged or bad data).
-            if (! is_null($request->input('asset_id')) || ! is_null($request->input('assigned_to'))) {
+        if ($isCheckout) {
+            $target = $checkoutToAsset ? Asset::find($licenseSeat->asset_id) : User::find($licenseSeat->assigned_to);
+            if ($target === null) {
                 return response()->json(Helper::formatStandardApiResponse('error', null, 'Target not found'));
+            }
+        } elseif ($assignmentTouched) {
+            $target = ($assetChanged ? $oldAsset : null) ?? ($userChanged ? $oldUser : null);
+            if ($licenseSeat->assigned_to === null && $licenseSeat->asset_id === null && ! $license->reassignable) {
+                $licenseSeat->unreassignable_seat = true;
             }
         }
 
         if ($licenseSeat->save()) {
-            if ($assignmentTouched) {
-                if ($is_checkin) {
-                    if (! $licenseSeat->license->reassignable) {
-                        $licenseSeat->unreassignable_seat = true;
-                        $licenseSeat->save();
-                    }
-                    // todo: skip if target is null?
-                    $licenseSeat->logCheckin($target, $licenseSeat->notes);
-                } else {
-                    // in this case, relevant fields are touched but it's not a checkin operation. so it must be a checkout operation.
-                    $licenseSeat->logCheckout($request->input('notes'), $target);
-                }
+            if ($isCheckout) {
+                $licenseSeat->logCheckout($request->input('notes'), $target);
+            } elseif ($assignmentTouched) {
+                $licenseSeat->logCheckin($target, $licenseSeat->notes);
             }
 
             return response()->json(Helper::formatStandardApiResponse('success', $licenseSeat, trans('admin/licenses/message.update.success')));

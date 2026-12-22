@@ -11,6 +11,12 @@ return [
     'not_found' => 'Licença não encontrada',
     'seats_available' => ':seat_count vagas disponíveis',
 
+    'history' => [
+        'comment_saved' => 'Comentário adicionado ao histórico da licença.',
+        'audit_saved' => 'Auditoria registrada no histórico da licença.',
+        'failed' => 'Não foi possível salvar o registro no histórico da licença.',
+    ],
+
     'create' => [
         'error' => 'A licença não foi criada, tente novamente.',
         'success' => 'Licença criada com sucesso.',

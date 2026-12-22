@@ -6,6 +6,7 @@ use App\Models\Asset;
 use App\Models\License;
 use App\Models\LicenseSeat;
 use App\Models\User;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class LicenseSeatUpdateTest extends TestCase
@@ -96,7 +97,8 @@ class LicenseSeatUpdateTest extends TestCase
     public function test_assigned_to_and_asset_id_can_be_provided_together_if_they_are_both_null()
     {
         $asset = Asset::factory()->create();
-        $licenseSeat = LicenseSeat::factory()->assignedToAsset($asset)->create();
+        $user = User::factory()->create();
+        $licenseSeat = LicenseSeat::factory()->assignedToAsset($asset)->create(['assigned_to' => $user->id]);
 
         $this->actingAsForApi(User::factory()->checkoutLicenses()->create())
             ->patchJson($this->route($licenseSeat), [
@@ -291,6 +293,74 @@ class LicenseSeatUpdateTest extends TestCase
             'item_type' => License::class,
             'item_id' => $licenseSeat->license_id,
             'quantity' => 1,
+        ]);
+    }
+
+    public static function currentUserAssignments(): array
+    {
+        return [
+            'unassigned user' => [false],
+            'existing user' => [true],
+        ];
+    }
+
+    #[DataProvider('currentUserAssignments')]
+    public function test_updating_only_the_user_on_an_asset_seat_logs_the_user(bool $hasExistingUser): void
+    {
+        $asset = Asset::factory()->create();
+        $user = User::factory()->create();
+        $seat = LicenseSeat::factory()->assignedToAsset($asset)->create([
+            'assigned_to' => $hasExistingUser ? User::factory()->create()->id : null,
+        ]);
+
+        $this->actingAsForApi(User::factory()->checkoutLicenses()->create())
+            ->patchJson($this->route($seat), ['assigned_to' => $user->id])
+            ->assertStatusMessageIs('success');
+
+        $this->assertEquals($asset->id, $seat->fresh()->asset_id);
+        $this->assertEquals($user->id, $seat->fresh()->assigned_to);
+        $this->assertDatabaseHas('action_logs', [
+            'action_type' => 'checkout',
+            'item_type' => License::class,
+            'item_id' => $seat->license_id,
+            'target_type' => User::class,
+            'target_id' => $user->id,
+        ]);
+    }
+
+    public static function clearedAssignments(): array
+    {
+        return [
+            'clear asset' => ['asset_id', 'assigned_to', Asset::class],
+            'clear user' => ['assigned_to', 'asset_id', User::class],
+        ];
+    }
+
+    #[DataProvider('clearedAssignments')]
+    public function test_removing_one_assignment_logs_the_removed_target(string $clear, string $keep, string $targetType): void
+    {
+        $asset = Asset::factory()->create();
+        $user = User::factory()->create();
+        $seat = LicenseSeat::factory()->unreassignable()->assignedToAsset($asset)->create([
+            'assigned_to' => $user->id,
+            'unreassignable_seat' => false,
+        ]);
+
+        $removedId = $seat->$clear;
+        $remainingId = $seat->$keep;
+        $this->actingAsForApi(User::factory()->checkoutLicenses()->create())
+            ->patchJson($this->route($seat), [$clear => null])
+            ->assertStatusMessageIs('success');
+
+        $this->assertNull($seat->fresh()->$clear);
+        $this->assertEquals($remainingId, $seat->fresh()->$keep);
+        $this->assertFalse($seat->fresh()->unreassignable_seat);
+        $this->assertDatabaseHas('action_logs', [
+            'action_type' => 'checkin from',
+            'item_type' => License::class,
+            'item_id' => $seat->license_id,
+            'target_type' => $targetType,
+            'target_id' => $removedId,
         ]);
     }
 

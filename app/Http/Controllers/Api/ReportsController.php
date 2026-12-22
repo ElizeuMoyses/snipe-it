@@ -42,6 +42,8 @@ class ReportsController extends Controller
                             ->where('target_type', '=', 'App\\Models\\'.ucwords($request->input('item_type')));
                     });
             });
+        } elseif ($request->filled('item_type')) {
+            $actionlogs->where('item_type', '=', 'App\\Models\\'.ucwords($request->input('item_type')));
         }
 
         if ($request->filled('action_type')) {

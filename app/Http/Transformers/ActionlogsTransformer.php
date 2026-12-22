@@ -10,6 +10,7 @@ use App\Models\Asset;
 use App\Models\AssetModel;
 use App\Models\Company;
 use App\Models\CustomField;
+use App\Models\License;
 use App\Models\Location;
 use App\Models\Setting;
 use App\Models\Statuslabel;
@@ -52,7 +53,7 @@ class ActionlogsTransformer
 
     public function transformActionlog(Actionlog $actionlog, $settings = null)
     {
-
+        $isLicense = $actionlog->item_type === License::class;
         $icon = $actionlog->present()->icon();
 
         if (($actionlog->filename != '') && ($actionlog->action_type != 'upload deleted')) {
@@ -74,6 +75,10 @@ class ActionlogsTransformer
             if ($meta_array) {
 
                 foreach ($meta_array as $fieldname => $fieldata) {
+
+                    if ($isLicense && $fieldname === 'serial') {
+                        continue;
+                    }
 
                     $clean_meta[$fieldname]['old'] = $this->clean_field($fieldata->old);
                     $clean_meta[$fieldname]['new'] = $this->clean_field($fieldata->new);
@@ -137,6 +142,13 @@ class ActionlogsTransformer
             $clean_meta = $this->changedInfo($clean_meta);
         }
 
+        $note = $actionlog->note;
+        if ($note !== null) {
+            $note = $isLicense && in_array($actionlog->action_type, [ActionType::NoteAdded->value, ActionType::Audit->value], true)
+                ? e($note)
+                : Helper::parseEscapedMarkedownInline($note);
+        }
+
         $array = [
             'id' => (int) $actionlog->id,
             'icon' => $icon,
@@ -154,7 +166,7 @@ class ActionlogsTransformer
                 'id' => (int) $actionlog->item->id,
                 'name' => e($actionlog->item->display_name) ?? null,
                 'type' => e($actionlog->itemType()),
-                'serial' => e($actionlog->item->serial) ? e($actionlog->item->serial) : null,
+                'serial' => ! $isLicense && $actionlog->item->serial ? e($actionlog->item->serial) : null,
             ] : null,
             'location' => ($actionlog->location) ? [
                 'id' => (int) $actionlog->location->id,
@@ -164,7 +176,7 @@ class ActionlogsTransformer
             'created_at' => Helper::getFormattedDateObject($actionlog->created_at, 'datetime'),
             'updated_at' => Helper::getFormattedDateObject($actionlog->updated_at, 'datetime'),
             'next_audit_date' => ($actionlog->itemType() == 'asset') ? Helper::getFormattedDateObject($actionlog->calcNextAuditDate(null, $actionlog->item), 'date') : null,
-            'days_to_next_audit' => $actionlog->daysUntilNextAudit($settings->audit_interval, $actionlog->item),
+            'days_to_next_audit' => $isLicense ? null : $actionlog->daysUntilNextAudit($settings->audit_interval, $actionlog->item),
             'action_type' => $actionlog->present()->actionType(),
             'admin' => ($actionlog->adminuser) ? [
                 'id' => (int) $actionlog->adminuser->id,
@@ -184,7 +196,7 @@ class ActionlogsTransformer
                 'type' => e($actionlog->targetType()),
             ] : null,
             'quantity' => $this->getQuantity($actionlog),
-            'note' => ($actionlog->note) ? Helper::parseEscapedMarkedownInline($actionlog->note) : null,
+            'note' => $note,
             'signature_file' => (($actionlog->accept_signature) && Storage::exists('private_uploads/signatures/'.$actionlog->accept_signature)) ? route('log.signature.view', ['filename' => $actionlog->accept_signature]) : null,
             'log_meta' => ((isset($clean_meta)) && (is_array($clean_meta))) ? $clean_meta : null,
             'remote_ip' => e($actionlog->remote_ip) ?? null,

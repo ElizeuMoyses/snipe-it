@@ -10,6 +10,11 @@ return [
     'filetype_info' => 'Tipos permitidos são png, gif, jpg, jpeg, doc, docx, pdf, txt, zip, e rar.',
     'clone' => 'Clonar Licença',
     'history_for' => 'Histórico para ',
+    'history' => [
+        'add_comment' => 'Adicionar comentário',
+        'record_audit' => 'Registrar auditoria',
+        'comment_added' => 'Comentário adicionado',
+    ],
     'in_out' => 'Retorna/Registra',
     'info' => 'Informações da Licença',
     'license_seats' => 'Compartilhamentos de Licença',

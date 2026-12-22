@@ -10,6 +10,11 @@ return [
     'filetype_info' => 'Allowed filetypes are png, gif, jpg, jpeg, doc, docx, pdf, txt, zip, and rar.',
     'clone' => 'Clone License',
     'history_for' => 'History for ',
+    'history' => [
+        'add_comment' => 'Add comment',
+        'record_audit' => 'Record audit',
+        'comment_added' => 'Comment added',
+    ],
     'in_out' => 'In/Out',
     'info' => 'License Info',
     'license_seats' => 'License Seats',

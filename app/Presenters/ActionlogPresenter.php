@@ -2,6 +2,9 @@
 
 namespace App\Presenters;
 
+use App\Enums\ActionType;
+use App\Models\License;
+
 /**
  * Class CompanyPresenter
  */
@@ -115,6 +118,10 @@ class ActionlogPresenter extends Presenter
 
     public function actionType()
     {
+        if ($this->model->item_type === License::class && $this->action_type === ActionType::NoteAdded->value) {
+            return mb_strtolower(trans('admin/licenses/general.history.comment_added'));
+        }
+
         return mb_strtolower(trans('general.'.str_replace(' ', '_', $this->action_type)));
     }
 

@@ -11,6 +11,12 @@ return [
     'not_found' => 'License not found',
     'seats_available' => ':seat_count seats available',
 
+    'history' => [
+        'comment_saved' => 'Comment added to the license history.',
+        'audit_saved' => 'Audit recorded in the license history.',
+        'failed' => 'The entry could not be saved to the license history.',
+    ],
+
     'create' => [
         'error' => 'License was not created, please try again.',
         'success' => 'License created successfully.',
