@@ -54,19 +54,37 @@ class LicenseHistoryTest extends TestCase
         $otherLicense = License::factory()->create();
         $actor = User::factory()->admin()->create();
         $this->actingAs($actor);
-        $this->post(route('licenses.comments.store', $license), ['note' => 'Revisão trimestral'])->assertRedirect();
-        $this->post(route('licenses.comments.store', $otherLicense), ['note' => 'Revisão trimestral'])->assertRedirect();
-        $this->post(route('licenses.audit.store', $license), ['note' => 'Revisão trimestral'])->assertRedirect();
+        $this->post(route('licenses.comments.store', $license), ['note' => 'Revisão A & B'])->assertRedirect();
+        $this->post(route('licenses.comments.store', $otherLicense), ['note' => 'Revisão A & B'])->assertRedirect();
+        $this->post(route('licenses.audit.store', $license), ['note' => 'Revisão A & B'])->assertRedirect();
 
         $this->actingAsForApi(User::factory()->viewLicenseHistory()->create())
             ->getJson(route('api.licenses.history', [
-                'license' => $license, 'search' => 'trimestral', 'action_type' => ActionType::NoteAdded->value,
+                'license' => $license, 'search' => 'A & B', 'action_type' => ActionType::NoteAdded->value,
                 'created_by' => $actor->id, 'sort' => 'created_by',
             ]))
             ->assertOk()->assertJsonPath('total', 1)->assertJsonCount(1, 'rows')
             ->assertJsonPath('rows.0.item.id', $license->id)
             ->assertJsonPath('rows.0.created_by.id', $actor->id)
+            ->assertJsonPath('rows.0.note', 'Revisão A &amp; B')
             ->assertJsonPath('rows.0.action_type', mb_strtolower(trans('admin/licenses/general.history.comment_added')));
+    }
+
+    public function test_long_notes_remain_complete_on_the_license_and_have_valid_utf8_in_history(): void
+    {
+        $original = 'A'.str_repeat('🌱', 5500);
+        $updated = 'B'.str_repeat('🌿', 5500);
+        $license = License::factory()->create(['notes' => $original]);
+        $this->actingAs(User::factory()->editLicenses()->create());
+
+        $this->assertTrue($license->update(['notes' => $updated]));
+        $this->assertSame($updated, $license->fresh()->notes);
+
+        $event = $license->log()->where('action_type', ActionType::Update->value)->sole();
+        $this->assertLessThan(65535, strlen($event->log_meta));
+        $diff = json_decode($event->log_meta, true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('A'.str_repeat('🌱', 999).'…', $diff['notes']['old']);
+        $this->assertSame('B'.str_repeat('🌿', 999).'…', $diff['notes']['new']);
     }
 
     public static function assignmentTargets(): array

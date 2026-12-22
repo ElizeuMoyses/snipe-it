@@ -288,8 +288,9 @@ class LicensesController extends Controller
         $query = Actionlog::with('item', 'target', 'location')
             ->where(fn (Builder $rows) => $rows->whereMorphedTo('item', $license)->orWhereMorphedTo('target', $license));
 
-        if ($request->filled('search')) {
-            $query->where(fn (Builder $rows) => $rows->TextSearch(e($request->input('search'))));
+        $search = $request->input('search');
+        if (is_string($search) && filled($search)) {
+            $query->where(fn (Builder $rows) => $rows->TextSearch($search));
         }
 
         foreach (['action_type', 'created_by', 'action_source', 'remote_ip'] as $filter) {
