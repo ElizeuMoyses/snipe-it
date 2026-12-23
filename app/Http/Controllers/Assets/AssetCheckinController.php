@@ -88,7 +88,7 @@ class AssetCheckinController extends Controller
         }
 
         $this->authorize('checkin', $asset);
-        AssetAssignmentMovement::assertCurrentVersion($request, $asset);
+        AssetAssignmentMovement::assertCheckinAssignment($request, $asset, versionRequired: $asset->assigned_to !== null);
         $before = clone $asset;
 
         if (is_null($target = $asset->assignedTo)) {
@@ -98,6 +98,8 @@ class AssetCheckinController extends Controller
         if (! $asset->model) {
             return redirect()->route('hardware.show', $asset->id)->with('error', trans('admin/hardware/general.model_invalid_fix'));
         }
+
+        $checkin_at = AssetAssignmentMovement::effectiveDate($request, $asset);
 
         session()->put('checkedInFrom', $target->id);
         session()->put('checkout_to_type', match ($asset->assigned_type) {
@@ -131,7 +133,6 @@ class AssetCheckinController extends Controller
         $originalValues = $asset->getRawOriginal();
 
         // Handle last checkin date
-        $checkin_at = AssetAssignmentMovement::effectiveDate($request);
         if (($request->filled('checkin_at')) && ($request->input('checkin_at') != date('Y-m-d'))) {
             $originalValues['action_date'] = now()->toDateTimeString();
         }
@@ -147,7 +148,7 @@ class AssetCheckinController extends Controller
                 ->with('error', trans('admin/hardware/message.checkin.error').$asset->getErrors()));
         }
 
-        AssetAssignmentMovement::releaseCheckoutReferences($asset);
+        AssetAssignmentMovement::releaseLicenseSeats($asset);
         AssetAssignmentMovement::recordExit(
             $before,
             $asset,

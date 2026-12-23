@@ -4,8 +4,10 @@ namespace Tests\Feature\CheckoutAcceptances;
 
 use App\Models\CheckoutAcceptance;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Ramsey\Uuid\Uuid;
 use Tests\TestCase;
 
 class PublicEulaSigningTest extends TestCase
@@ -97,5 +99,90 @@ class PublicEulaSigningTest extends TestCase
         $this->get($url)->assertViewIs('public.eula.error');
         $this->postJson("$url/finalize", $this->signature())->assertStatus(400);
         $this->assertTrue($record->refresh()->isPending());
+    }
+
+    public function test_a_previous_holder_cannot_finalize_an_uncancelled_pending_acceptance(): void
+    {
+        $record = $this->pending();
+        $url = $this->prepareSignature($record);
+        $record->checkoutable->update(['assigned_to' => User::factory()->create()->id]);
+
+        $this->get($url)->assertViewIs('public.eula.error');
+        $this->postJson("$url/finalize", $this->signature())->assertStatus(400);
+
+        $this->assertTrue($record->refresh()->isPending());
+        $this->assertSame([], Storage::allFiles('private_uploads'));
+    }
+
+    public function test_finalize_rechecks_the_assignment_after_loading_the_original_holder(): void
+    {
+        $record = $this->pending();
+        $url = $this->prepareSignature($record);
+        $nextHolder = User::factory()->create();
+        $moved = false;
+        User::retrieved(function (User $holder) use ($record, $nextHolder, &$moved) {
+            if ($moved || $holder->id !== $record->assigned_to_id) {
+                return;
+            }
+
+            $moved = true;
+            DB::table('assets')->where('id', $record->checkoutable_id)
+                ->update(['assigned_to' => $nextHolder->id]);
+        });
+
+        $this->postJson("$url/finalize", $this->signature())->assertStatus(409);
+
+        $this->assertTrue($moved);
+        $this->assertTrue($record->refresh()->isPending());
+        $this->assertSame([], Storage::allFiles('private_uploads'));
+    }
+
+    public function test_a_completed_link_still_serves_its_original_after_reassignment(): void
+    {
+        $record = $this->pending();
+        $url = $this->prepareSignature($record);
+        $this->postJson("$url/finalize", $this->signature())->assertOk();
+        $original = $this->get("$url/pdf")->assertOk()->streamedContent();
+        $record->checkoutable->update(['assigned_to' => User::factory()->create()->id]);
+
+        $this->flushSession();
+        $this->get("$url/pdf")->assertForbidden();
+        $this->post("$url/validate", self::IDENTITY)->assertRedirect($url);
+        $this->assertSame($original, $this->get("$url/pdf")->assertOk()->streamedContent());
+    }
+
+    public function test_failed_public_storage_preserves_a_preexisting_pdf_and_removes_the_new_png(): void
+    {
+        $record = $this->pending();
+        $url = $this->prepareSignature($record);
+        $uuid = Uuid::uuid4();
+        $stem = 'signature_'.$record->id.'_'.$uuid;
+        $path = 'private_uploads/eula-receipts/'.$stem.'.pdf';
+        Storage::put($path, 'existing original');
+
+        Str::createUuidsUsing(fn () => $uuid);
+        try {
+            $this->postJson("$url/finalize", $this->signature())->assertStatus(500);
+        } finally {
+            Str::createUuidsNormally();
+        }
+
+        $this->assertTrue($record->refresh()->isPending());
+        $this->assertSame('existing original', Storage::get($path));
+        Storage::assertMissing('private_uploads/signatures/'.$stem.'.png');
+
+        $this->postJson("$url/finalize", $this->signature())->assertOk();
+        $this->get("$url/pdf")->assertOk();
+        $this->assertSame('existing original', Storage::get($path));
+    }
+
+    private function prepareSignature(CheckoutAcceptance $record): string
+    {
+        $url = '/eula/sign/'.$record->token;
+        $this->post("$url/validate", self::IDENTITY)->assertRedirect("$url/eula");
+        $this->get("$url/eula")->assertOk();
+        $this->post("$url/accept", ['action' => 'accept', 'agree' => 1])->assertRedirect("$url/signature");
+
+        return $url;
     }
 }

@@ -49,9 +49,10 @@
                                     @foreach ($receipts as $receipt)
                                         @php
                                             $snapshot = $receipt->snapshot;
-                                            $statusClass = match ($receipt->status) {
+                                            $status = $documentStatuses[$receipt->id];
+                                            $statusClass = match ($status) {
                                                 'ready' => 'success',
-                                                'failed' => 'danger',
+                                                'failed', 'unavailable' => 'danger',
                                                 default => 'default',
                                             };
                                         @endphp
@@ -79,23 +80,27 @@
                                             <td>{{ trans($receipt->physically_received ? 'asset_returns.received' : 'asset_returns.receipt_unconfirmed') }}</td>
                                             <td>
                                                 <span class="label label-{{ $statusClass }}">
-                                                    {{ trans('asset_returns.status.'.$receipt->status) }}
+                                                    {{ trans('asset_returns.status.'.$status) }}
                                                 </span>
                                             </td>
                                             <td>
-                                                @if ($receipt->status === 'ready')
+                                                @if ($status === 'ready')
                                                     <a class="btn btn-default btn-xs"
                                                        href="{{ route($portal ? 'account.return-receipts.show' : 'asset-returns.show', $receipt) }}"
                                                        target="_blank" rel="noopener noreferrer">{{ trans('asset_returns.open_pdf') }}</a>
                                                     <a class="btn btn-default btn-xs"
                                                        href="{{ route($portal ? 'account.return-receipts.download' : 'asset-returns.download', $receipt) }}">{{ trans('asset_returns.download_pdf') }}</a>
                                                 @elseif (! $portal)
-                                                    <form method="POST" action="{{ route('asset-returns.retry', $receipt) }}">
-                                                        @csrf
-                                                        <button class="btn btn-default btn-xs" type="submit">
-                                                            {{ trans('asset_returns.retry') }}
-                                                        </button>
-                                                    </form>
+                                                    @if ($status === 'unavailable')
+                                                        {{ trans('asset_returns.backup_required') }}
+                                                    @else
+                                                        <form method="POST" action="{{ route('asset-returns.retry', $receipt) }}">
+                                                            @csrf
+                                                            <button class="btn btn-default btn-xs" type="submit">
+                                                                {{ trans('asset_returns.retry') }}
+                                                            </button>
+                                                        </form>
+                                                    @endif
                                                 @endif
                                             </td>
                                         </tr>

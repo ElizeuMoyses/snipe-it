@@ -45,7 +45,7 @@ class UpdateAssetTest extends TestCase
     public function test_all_asset_attributes_are_stored()
     {
         $asset = Asset::factory()->create();
-        $user = User::factory()->editAssets()->create();
+        $user = User::factory()->editAssets()->checkoutAssets()->create();
         $userAssigned = User::factory()->create();
         $company = Company::factory()->create();
         $location = Location::factory()->create();
@@ -406,7 +406,7 @@ class UpdateAssetTest extends TestCase
     public function test_checkout_to_user_on_asset_update()
     {
         $asset = Asset::factory()->create();
-        $user = User::factory()->editAssets()->create();
+        $user = User::factory()->editAssets()->checkoutAssets()->create();
         $assigned_user = User::factory()->create();
 
         $response = $this->actingAsForApi($user)
@@ -425,7 +425,7 @@ class UpdateAssetTest extends TestCase
     public function test_checkout_to_user_with_assigned_to_and_assigned_type()
     {
         $asset = Asset::factory()->create();
-        $user = User::factory()->editAssets()->create();
+        $user = User::factory()->editAssets()->checkoutAssets()->create();
         $assigned_user = User::factory()->create();
 
         $response = $this->actingAsForApi($user)
@@ -524,7 +524,7 @@ class UpdateAssetTest extends TestCase
     public function test_checkout_to_location_on_asset_update()
     {
         $asset = Asset::factory()->create();
-        $user = User::factory()->editAssets()->create();
+        $user = User::factory()->editAssets()->checkoutAssets()->create();
         $assigned_location = Location::factory()->create();
 
         $this->actingAsForApi($user)
@@ -563,7 +563,7 @@ class UpdateAssetTest extends TestCase
     public function test_checkout_asset_on_asset_update()
     {
         $asset = Asset::factory()->create();
-        $user = User::factory()->editAssets()->create();
+        $user = User::factory()->editAssets()->checkoutAssets()->create();
         $assigned_asset = Asset::factory()->create();
 
         $this->actingAsForApi($user)

@@ -59,6 +59,7 @@
                         </div>
                         <div class="col-md-12" style="padding: 10px;">
                             {!! trans('admin/hardware/general.import_text') !!}
+                            <p>{{ trans('admin/hardware/general.history_assignment_help') }}</p>
                         </div>
 
                         <div class="col-md-12" style="padding: 10px;">

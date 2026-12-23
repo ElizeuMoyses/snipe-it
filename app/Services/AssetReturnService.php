@@ -7,6 +7,7 @@ use App\Models\AssetReturnReceipt;
 use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -92,12 +93,12 @@ class AssetReturnService
         try {
             return DB::transaction(function () use ($receipt) {
                 $locked = AssetReturnReceipt::lockForUpdate()->findOrFail($receipt->getKey());
-                if ($locked->status === 'ready') {
-                    return true;
+                if ($locked->status === 'ready' || $locked->pdf_sha256 !== null) {
+                    return $this->verifiedBytes($locked, $this->encodedDocument($locked)) !== null;
                 }
 
                 $pdf = app(AssetReturnPdf::class)->render($locked);
-                if (! str_starts_with($pdf, '%PDF-') || ! str_ends_with(rtrim($pdf), '%%EOF')) {
+                if (! $this->isPdf($pdf)) {
                     throw new RuntimeException('Invalid document');
                 }
 
@@ -105,7 +106,9 @@ class AssetReturnService
                     'receipt_id' => $locked->id,
                     'pdf_base64' => base64_encode($pdf),
                 ]);
-                $locked->update(['status' => 'ready', 'pdf_sha256' => hash('sha256', $pdf)]);
+                if (! $locked->update(['status' => 'ready', 'pdf_sha256' => hash('sha256', $pdf)])) {
+                    throw new RuntimeException('Cannot mark the return receipt as ready');
+                }
 
                 return true;
             });
@@ -127,12 +130,72 @@ class AssetReturnService
 
     public function bytes(AssetReturnReceipt $receipt): string
     {
-        $encoded = DB::table('asset_return_documents')->where('receipt_id', $receipt->id)->value('pdf_base64');
-        $pdf = $encoded ? base64_decode($encoded, true) : false;
-        if ($receipt->status !== 'ready' || ! $pdf || ! hash_equals((string) $receipt->pdf_sha256, hash('sha256', $pdf))) {
+        $pdf = $this->verifiedBytes($receipt, $this->encodedDocument($receipt));
+        if ($pdf === null) {
             throw new RuntimeException('Comprovante indisponível.');
         }
 
         return $pdf;
+    }
+
+    public function documentStatuses(Collection $receipts): array
+    {
+        $readyIds = $receipts->where('status', 'ready')->pluck('id');
+        $documents = $readyIds->isEmpty() ? collect() : DB::table('asset_return_documents')
+            ->whereIn('receipt_id', $readyIds)->pluck('pdf_base64', 'receipt_id');
+
+        return $receipts->mapWithKeys(function (AssetReturnReceipt $receipt) use ($documents) {
+            $status = $receipt->status;
+            if ($status === 'ready' && $this->verifiedBytes($receipt, $documents->get($receipt->id)) === null) {
+                $status = 'unavailable';
+            }
+
+            return [$receipt->id => $status];
+        })->all();
+    }
+
+    public function restoreOriginal(string $protocol, string $pdf): bool
+    {
+        return DB::transaction(function () use ($protocol, $pdf) {
+            $receipt = AssetReturnReceipt::where('protocol', $protocol)->lockForUpdate()->first();
+            if (! $receipt || ! $this->matchesOriginal($receipt, $pdf)) {
+                return false;
+            }
+
+            $document = DB::table('asset_return_documents')->where('receipt_id', $receipt->id);
+            if ($this->verifiedBytes($receipt, $document->lockForUpdate()->value('pdf_base64')) === null) {
+                DB::table('asset_return_documents')->upsert([
+                    'receipt_id' => $receipt->id,
+                    'pdf_base64' => base64_encode($pdf),
+                ], ['receipt_id'], ['pdf_base64']);
+            }
+
+            return true;
+        });
+    }
+
+    private function encodedDocument(AssetReturnReceipt $receipt): ?string
+    {
+        return DB::table('asset_return_documents')->where('receipt_id', $receipt->id)->value('pdf_base64');
+    }
+
+    private function verifiedBytes(AssetReturnReceipt $receipt, ?string $encoded): ?string
+    {
+        $pdf = $encoded === null ? false : base64_decode($encoded, true);
+
+        return $pdf !== false && $this->matchesOriginal($receipt, $pdf) ? $pdf : null;
+    }
+
+    private function matchesOriginal(AssetReturnReceipt $receipt, string $pdf): bool
+    {
+        return $receipt->status === 'ready'
+            && $receipt->pdf_sha256 !== null
+            && $this->isPdf($pdf)
+            && hash_equals($receipt->pdf_sha256, hash('sha256', $pdf));
+    }
+
+    private function isPdf(string $pdf): bool
+    {
+        return str_starts_with($pdf, '%PDF-') && str_ends_with(rtrim($pdf), '%%EOF');
     }
 }

@@ -8,6 +8,7 @@ use App\Models\Asset;
 use App\Models\AssetReturnReceipt;
 use App\Models\CheckoutAcceptance;
 use App\Models\User;
+use Carbon\Carbon;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -32,22 +33,53 @@ class AssetAssignmentMovement
             'checkin_at' => ['nullable', 'date_format:Y-m-d,Y-m-d H:i:s'],
             'return_reason' => ['sometimes', 'required', Rule::in(array_keys(AssetReturnReceipt::MANUAL_REASONS))],
             'physically_received' => ['sometimes', 'required', 'boolean'],
-            'assignment_version' => ['sometimes', 'required', 'string', 'max:255'],
+            'assignment_version' => ['sometimes', 'required', 'string', 'size:64'],
         ];
     }
 
-    public static function effectiveDate(Request $request): string
+    public static function effectiveDate(Request $request, Asset $asset): string
     {
         $now = now();
         $date = $request->input('checkin_at');
+        if (! $date || $date === $now->toDateString()) {
+            $date = $now->toDateTimeString();
+        }
 
-        return ! $date || $date === $now->toDateString() ? $now->toDateTimeString() : $date;
+        $effectiveAt = Carbon::parse($date);
+        if ($effectiveAt->isAfter($now)) {
+            throw ValidationException::withMessages(['checkin_at' => trans('asset_returns.future_checkin')]);
+        }
+
+        if ($asset->last_checkout) {
+            $checkoutAt = Carbon::parse($asset->last_checkout);
+            if (strlen($date) === 10) {
+                $checkoutAt->startOfDay();
+            }
+            if ($effectiveAt->isBefore($checkoutAt)) {
+                throw ValidationException::withMessages(['checkin_at' => trans('asset_returns.checkin_before_checkout')]);
+            }
+        }
+
+        return $date;
     }
 
-    public static function assertCurrentVersion(Request $request, Asset $lockedAsset): void
+    public static function assertCheckinAssignment(Request $request, Asset $lockedAsset, bool $versionRequired = false): void
     {
-        if ($request->filled('assignment_version')
-            && ! hash_equals(app(AssetReturnService::class)->version($lockedAsset), $request->input('assignment_version'))) {
+        $received = $request->boolean('physically_received');
+        self::assertCurrentVersion($request, $lockedAsset, $versionRequired || $received);
+
+        if ($received && $lockedAsset->assigned_type !== User::class) {
+            throw ValidationException::withMessages(['physically_received' => trans('asset_returns.receipt_requires_user')]);
+        }
+    }
+
+    public static function assertCurrentVersion(Request $request, Asset $lockedAsset, bool $required = false): void
+    {
+        $version = $request->input('assignment_version');
+        if ($required && $version === null) {
+            throw ValidationException::withMessages(['assignment_version' => trans('asset_returns.assignment_version_required')]);
+        }
+        if ($version !== null && (! is_string($version) || ! hash_equals(app(AssetReturnService::class)->version($lockedAsset), $version))) {
             throw ValidationException::withMessages(['assignment_version' => trans('asset_returns.assignment_changed')]);
         }
     }
@@ -67,8 +99,10 @@ class AssetAssignmentMovement
         ?string $effectiveAt = null
     ): void {
         if ($before->assigned_type === User::class && $before->assigned_to && ! self::sameAssignment($before, $after)) {
-            app(AssetReturnService::class)->record($before, $actor, $reason, $received, $effectiveAt);
-            self::releasePendingAcceptances($before, (int) $before->assigned_to);
+            CheckoutAcceptance::cancelPendingFor($before, (int) $before->assigned_to);
+            if ($before->assignedTo instanceof User) {
+                app(AssetReturnService::class)->record($before, $actor, $reason, $received, $effectiveAt);
+            }
         }
     }
 
@@ -110,30 +144,11 @@ class AssetAssignmentMovement
         return true;
     }
 
-    public static function releaseCheckoutReferences(Asset $asset): void
+    public static function releaseLicenseSeats(Asset $asset): void
     {
         foreach ($asset->licenseseats as $seat) {
             if (! $seat->update(['assigned_to' => null])) {
                 throw new RuntimeException('The asset license assignment could not be released.');
-            }
-        }
-
-        self::releasePendingAcceptances($asset);
-    }
-
-    private static function releasePendingAcceptances(Asset $asset, ?int $holderId = null): void
-    {
-        // Completed acceptance terms remain available in the asset history.
-        $pending = CheckoutAcceptance::pending()
-            ->where('checkoutable_type', $asset->getMorphClass())
-            ->where('checkoutable_id', $asset->getKey())
-            ->when($holderId, fn ($query) => $query->where('assigned_to_id', $holderId))
-            ->lockForUpdate()
-            ->get();
-
-        foreach ($pending as $acceptance) {
-            if (! $acceptance->delete()) {
-                throw new RuntimeException('The pending asset acceptance could not be removed.');
             }
         }
     }

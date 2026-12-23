@@ -18,8 +18,10 @@ use Symfony\Component\HttpFoundation\HeaderUtils;
 
 class AssetReturnReceiptsController extends Controller
 {
-    public function __construct(private readonly AssetReturnReceiptPolicy $policy)
-    {
+    public function __construct(
+        private readonly AssetReturnReceiptPolicy $policy,
+        private readonly AssetReturnService $service,
+    ) {
         parent::__construct();
     }
 
@@ -56,35 +58,40 @@ class AssetReturnReceiptsController extends Controller
         );
     }
 
-    public function show(Request $request, string $receipt, AssetReturnService $service): Response
+    public function show(Request $request, string $receipt): Response
     {
-        return $this->pdf($this->findReceipt($this->managementQuery($request), $receipt), $service, 'inline');
+        return $this->pdf($this->findReceipt($this->managementQuery($request), $receipt), 'inline');
     }
 
-    public function download(Request $request, string $receipt, AssetReturnService $service): Response
+    public function download(Request $request, string $receipt): Response
     {
-        return $this->pdf($this->findReceipt($this->managementQuery($request), $receipt), $service, 'attachment');
+        return $this->pdf($this->findReceipt($this->managementQuery($request), $receipt), 'attachment');
     }
 
-    public function showMine(Request $request, string $receipt, AssetReturnService $service): Response
+    public function showMine(Request $request, string $receipt): Response
     {
-        return $this->pdf($this->ownedReceipt($request, $receipt), $service, 'inline');
+        return $this->pdf($this->ownedReceipt($request, $receipt), 'inline');
     }
 
-    public function downloadMine(Request $request, string $receipt, AssetReturnService $service): Response
+    public function downloadMine(Request $request, string $receipt): Response
     {
-        return $this->pdf($this->ownedReceipt($request, $receipt), $service, 'attachment');
+        return $this->pdf($this->ownedReceipt($request, $receipt), 'attachment');
     }
 
-    public function retry(Request $request, string $receipt, AssetReturnService $service): RedirectResponse
+    public function retry(Request $request, string $receipt): RedirectResponse
     {
         $record = $this->findReceipt($this->managementQuery($request), $receipt);
 
-        if ($record->status === 'ready' || $service->generate($record)) {
+        if ($this->service->generate($record)) {
             return back()->with('success', trans('asset_returns.generated'));
         }
 
-        return back()->with('error', trans('asset_returns.generation_failed'));
+        $record->refresh();
+        $message = $record->status === 'ready' || $record->pdf_sha256 !== null
+            ? 'asset_returns.backup_required'
+            : 'asset_returns.generation_failed';
+
+        return back()->with('error', trans($message));
     }
 
     public function verify(string $token): Response
@@ -92,13 +99,14 @@ class AssetReturnReceiptsController extends Controller
         $this->disableDebugbar();
 
         $receipt = AssetReturnReceipt::query()->where('verification_token', $token)
-            ->first(['protocol', 'status', 'pdf_sha256']);
+            ->first(['id', 'protocol', 'status', 'pdf_sha256']);
         abort_if($receipt === null, 404);
+        $status = $this->service->documentStatuses(collect([$receipt]))[$receipt->id];
 
         return response()->view('asset-returns.verify', [
             'protocol' => $receipt->protocol,
-            'status' => $receipt->status,
-            'hash' => $receipt->status === 'ready' ? $receipt->pdf_sha256 : null,
+            'status' => $status,
+            'hash' => $status === 'ready' ? $receipt->pdf_sha256 : null,
         ])->header('Cache-Control', 'no-store');
     }
 
@@ -129,8 +137,11 @@ class AssetReturnReceiptsController extends Controller
         bool $showEmployee = false,
         bool $portal = false,
     ): View {
+        $receipts = $query->orderByDesc('effective_at')->orderByDesc('id')->simplePaginate(25);
+
         return view('asset-returns.index', [
-            'receipts' => $query->orderByDesc('effective_at')->orderByDesc('id')->simplePaginate(25),
+            'receipts' => $receipts,
+            'documentStatuses' => $this->service->documentStatuses($receipts->getCollection()),
             'context' => $context,
             'backUrl' => $backUrl,
             'showEmployee' => $showEmployee,
@@ -138,10 +149,10 @@ class AssetReturnReceiptsController extends Controller
         ]);
     }
 
-    private function pdf(AssetReturnReceipt $receipt, AssetReturnService $service, string $disposition): Response
+    private function pdf(AssetReturnReceipt $receipt, string $disposition): Response
     {
         try {
-            $bytes = $service->bytes($receipt);
+            $bytes = $this->service->bytes($receipt);
         } catch (RuntimeException) {
             abort(404, trans('asset_returns.pdf_unavailable'));
         }

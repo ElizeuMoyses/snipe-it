@@ -12,6 +12,7 @@ use App\Http\Requests\UploadFileRequest;
 use App\Models\Actionlog;
 use App\Models\Asset;
 use App\Models\AssetModel;
+use App\Models\CheckoutAcceptance;
 use App\Models\CheckoutRequest;
 use App\Models\Company;
 use App\Models\Location;
@@ -428,6 +429,8 @@ class AssetsController extends Controller
         // Pending is allowed here
         $target = null;
         if ($status && ! in_array($status->getStatuslabelType(), ['pending', 'deployable'], true) && $asset->assigned_to) {
+            $this->authorize('checkin', $asset);
+            AssetAssignmentMovement::assertCurrentVersion($request, $asset, required: true);
             $target = $asset->assignedTo;
             AssetAssignmentMovement::unlink($asset);
             $asset->accepted = null;
@@ -777,6 +780,8 @@ class AssetsController extends Controller
      */
     public function postImportHistory(Request $request)
     {
+        $this->authorize('admin');
+
         if (! $request->hasFile('user_import_csv')) {
             return back()->with('error', 'No file provided. Please select a file for import and try again. ');
         }
@@ -822,8 +827,7 @@ class AssetsController extends Controller
                 $item[$asset_tag][$batch_counter]['asset_tag'] = Helper::array_smart_fetch($row, 'asset tag');
                 $item[$asset_tag][$batch_counter]['name'] = Helper::array_smart_fetch($row, 'name');
                 $item[$asset_tag][$batch_counter]['email'] = Helper::array_smart_fetch($row, 'email');
-                if ($asset = Asset::where('asset_tag', '=', $asset_tag)->first()) {
-                    $item[$asset_tag][$batch_counter]['asset_id'] = $asset->id;
+                if ($asset = Asset::where('asset_tag', '=', $asset_tag)->first(['id'])) {
                     $base_username = User::generateFormattedNameFromFullName(Setting::getSettings()->username_format, $item[$asset_tag][$batch_counter]['name']);
                     $user = User::where('username', '=', $base_username['username']);
                     $user_query = ' on username '.$base_username['username'];
@@ -861,51 +865,22 @@ class AssetsController extends Controller
 
                     // A matching user was found
                     if ($user = $user->first()) {
-                        // $user is now matched user from db
-                        $item[$asset_tag][$batch_counter]['user_id'] = $user->id;
+                        $history = $item[$asset_tag][$batch_counter];
+                        $error = $this->importHistoryRow(
+                            $asset->id,
+                            $asset_tag,
+                            $user,
+                            $request->user(),
+                            $history['checkout_date'],
+                            $history['checkin_date'],
+                            $isCheckinHeaderExplicit
+                                && ($history['checkin_date'] === '' || Carbon::parse($history['checkin_date'])->isFuture()),
+                        );
 
-                        Actionlog::firstOrCreate([
-                            'item_id' => $asset->id,
-                            'item_type' => Asset::class,
-                            'created_by' => auth()->id(),
-                            'note' => 'Checkout imported by '.auth()->user()->display_name.' from history importer',
-                            'target_id' => $item[$asset_tag][$batch_counter]['user_id'],
-                            'target_type' => User::class,
-                            'created_at' => $item[$asset_tag][$batch_counter]['checkout_date'],
-                            'action_type' => 'checkout',
-                        ]);
-
-                        $checkin_date = $item[$asset_tag][$batch_counter]['checkin_date'];
-
-                        if ($isCheckinHeaderExplicit) {
-
-                            // if checkin date header exists, assume that empty or future date is still checked out
-                            // if checkin is before today's date, assume it's checked in and do not assign user ID, if checkin date is in the future or blank, this is the expected checkin date, items are checked out
-
-                            if ((strtotime($checkin_date) > strtotime(Carbon::now())) || (empty($checkin_date))) {
-                                // only do this if item is checked out
-                                $asset->assigned_to = $user->id;
-                                $asset->assigned_type = User::class;
-                            }
-                        }
-
-                        if (! empty($checkin_date)) {
-                            // only make a checkin there is a valid checkin date or we created one on import.
-                            Actionlog::firstOrCreate([
-                                'item_id' => $item[$asset_tag][$batch_counter]['asset_id'],
-                                'item_type' => Asset::class,
-                                'created_by' => auth()->id(),
-                                'note' => 'Checkin imported by '.auth()->user()->display_name.' from history importer',
-                                'target_id' => null,
-                                'created_at' => $checkin_date,
-                                'action_type' => 'checkin',
-                            ]);
-                        }
-
-                        if ($asset->save()) {
+                        if ($error === null) {
                             $status['success'][]['asset'][$asset_tag]['msg'] = 'Asset successfully matched for '.Helper::array_smart_fetch($row, 'name').$user_query.' on '.$item[$asset_tag][$batch_counter]['checkout_date'];
                         } else {
-                            $status['error'][]['asset'][$asset_tag]['msg'] = 'Asset and user was matched but could not be saved.';
+                            $status['error'][]['asset'][$asset_tag]['msg'] = $error;
                         }
                     } else {
                         $item[$asset_tag][$batch_counter]['user_id'] = null;
@@ -919,6 +894,72 @@ class AssetsController extends Controller
         }
 
         return view('hardware/history')->with('status', $status);
+    }
+
+    private function importHistoryRow(
+        int $assetId,
+        string $assetTag,
+        User $user,
+        User $actor,
+        string $checkoutDate,
+        string $checkinDate,
+        bool $open,
+    ): ?string {
+        return DB::transaction(function () use ($assetId, $assetTag, $user, $actor, $checkoutDate, $checkinDate, $open) {
+            $asset = Asset::whereKey($assetId)->where('asset_tag', $assetTag)->lockForUpdate()->first();
+            if (! $asset) {
+                return 'Asset does not exist so no match was attempted.';
+            }
+
+            if ($open) {
+                $assigned = $asset->assigned_to !== null || $asset->assigned_type !== null;
+                $sameHolder = $asset->assigned_type === User::class && (int) $asset->assigned_to === (int) $user->id;
+                if ($assigned && ! $sameHolder) {
+                    return trans('admin/hardware/general.history_assignment_conflict');
+                }
+
+                if (! $assigned) {
+                    // An old pending acceptance must not be reactivated by an imported assignment.
+                    $pending = CheckoutAcceptance::pending()
+                        ->where('checkoutable_type', $asset->getMorphClass())
+                        ->where('checkoutable_id', $asset->id)
+                        ->lockForUpdate()
+                        ->first(['id']);
+                    if ($pending) {
+                        return trans('admin/hardware/general.history_acceptance_conflict');
+                    }
+
+                    $asset->assignedTo()->associate($user);
+                    if (! $asset->save()) {
+                        return 'Asset and user was matched but could not be saved.';
+                    }
+                }
+            }
+
+            $log = [
+                'item_id' => $asset->id,
+                'item_type' => Asset::class,
+                'created_by' => $actor->id,
+            ];
+            Actionlog::firstOrCreate($log + [
+                'note' => 'Checkout imported by '.$actor->display_name.' from history importer',
+                'target_id' => $user->id,
+                'target_type' => User::class,
+                'created_at' => $checkoutDate,
+                'action_type' => 'checkout',
+            ]);
+
+            if ($checkinDate !== '') {
+                Actionlog::firstOrCreate($log + [
+                    'note' => 'Checkin imported by '.$actor->display_name.' from history importer',
+                    'target_id' => null,
+                    'created_at' => $checkinDate,
+                    'action_type' => 'checkin',
+                ]);
+            }
+
+            return null;
+        });
     }
 
     public function sortByName(array $recordA, array $recordB): int

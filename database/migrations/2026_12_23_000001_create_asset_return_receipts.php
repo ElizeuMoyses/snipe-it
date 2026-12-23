@@ -30,7 +30,7 @@ return new class extends Migration
             $table->index(['user_id', 'id']);
         });
 
-        // Keep the original in the same backup/transaction as the receipt. Lists never load the file.
+        // Keep the original in the same backup/transaction as the receipt metadata.
         Schema::create('asset_return_documents', function (Blueprint $table) {
             $table->foreignId('receipt_id')->primary()->constrained('asset_return_receipts');
             $table->longText('pdf_base64');

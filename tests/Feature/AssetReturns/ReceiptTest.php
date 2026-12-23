@@ -54,7 +54,7 @@ class ReceiptTest extends TestCase
     public function test_api_retains_the_effective_day_without_inventing_a_time_of_receipt(): void
     {
         $this->actingAsForApi(User::factory()->checkinAssets()->create());
-        $asset = Asset::factory()->assignedToUser()->create();
+        $asset = Asset::factory()->assignedToUser()->create(['last_checkout' => '2024-02-29 13:00:00']);
         $url = route('api.asset.checkin', $asset);
         $this->postJson($url, ['checkin_at' => '2026-02-30'])->assertStatusMessageIs('error');
         $this->assertDatabaseCount('asset_return_receipts', 0);
@@ -71,7 +71,10 @@ class ReceiptTest extends TestCase
         $this->mock(AssetReturnPdf::class)->shouldReceive('render')->once()->andThrow(new RuntimeException());
         $asset = Asset::factory()->assignedToUser()->create();
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route('hardware.checkin.store', $asset), ['return_reason' => 'correction'])
+            ->post(route('hardware.checkin.store', $asset), [
+                'return_reason' => 'correction',
+                'assignment_version' => app(AssetReturnService::class)->version($asset->fresh()),
+            ])
             ->assertSessionHasNoErrors();
 
         $this->assertNull($asset->refresh()->assigned_to);

@@ -40,6 +40,14 @@
                                           autocomplete="off">
                                         @endif
                                         {{csrf_field()}}
+                                        @php
+                                            $assignmentVersion = app(\App\Services\AssetReturnService::class)->version($asset);
+                                            $sameAssignment = old('assignment_version') === $assignmentVersion;
+                                        @endphp
+                                        <input type="hidden" name="assignment_version" value="{{ $assignmentVersion }}">
+                                        @error('assignment_version')
+                                            <div class="alert alert-danger" role="alert">{{ $message }}</div>
+                                        @enderror
 
                                         @if ($asset->company)
                                             <!-- accessory name -->
@@ -146,7 +154,7 @@
                                             <div class="col-md-8 col-xs-12 col-sm-12">
                                                 <div class="input-group col-xl-5 col-lg-5 col-md-7 col-sm-9 col-xs-12 required">
                                                     <div class="input-group date" data-provide="datepicker"
-                                                         data-date-format="yyyy-mm-dd" data-autoclose="true">
+                                                         data-date-format="yyyy-mm-dd" data-date-end-date="0d" data-autoclose="true">
                                                         <input type="text" class="form-control"
                                                                placeholder="{{ trans('general.select_date') }}"
                                                                name="checkin_at" id="checkin_at"
@@ -161,13 +169,7 @@
                                         </div>
 
                                         @if ($asset->assignedTo instanceof \App\Models\User)
-                                            @php
-                                                $assignmentVersion = app(\App\Services\AssetReturnService::class)->version($asset);
-                                                $sameAssignment = old('assignment_version') === $assignmentVersion;
-                                            @endphp
-                                            <input type="hidden" name="assignment_version" value="{{ $assignmentVersion }}">
-
-                                            <div class="form-group {{ $errors->has('return_reason') || $errors->has('assignment_version') ? 'has-error' : '' }}">
+                                            <div class="form-group {{ $errors->has('return_reason') ? 'has-error' : '' }}">
                                                 <label class="col-md-3 control-label" for="return_reason">
                                                     {{ trans('asset_returns.reason') }}
                                                 </label>
@@ -184,9 +186,6 @@
                                                         @endforeach
                                                     </select>
                                                     @error('return_reason')
-                                                        <span class="help-block">{{ $message }}</span>
-                                                    @enderror
-                                                    @error('assignment_version')
                                                         <span class="help-block">{{ $message }}</span>
                                                     @enderror
                                                 </div>

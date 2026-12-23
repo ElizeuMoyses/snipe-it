@@ -164,16 +164,8 @@ class CheckoutableListener
             /**
              * Send the appropriate notification
              */
-            if ($event->checkedOutTo && $event->checkoutable) {
-                $acceptances = CheckoutAcceptance::where('checkoutable_id', $event->checkoutable->id)
-                    ->where('assigned_to_id', $event->checkedOutTo->id)
-                    ->get();
-
-                foreach ($acceptances as $acceptance) {
-                    if ($acceptance->isPending()) {
-                        $acceptance->delete();
-                    }
-                }
+            if (! ($event->checkoutable instanceof Asset) && $event->checkedOutTo instanceof User) {
+                CheckoutAcceptance::cancelPendingFor($event->checkoutable, $event->checkedOutTo->getKey());
             }
 
             $mailable = $this->getCheckinMailType($event);

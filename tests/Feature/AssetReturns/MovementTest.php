@@ -24,9 +24,13 @@ class MovementTest extends TestCase
     {
         $actor = User::factory()->checkinAssets()->create();
         $holder = User::factory()->create();
-        $asset = Asset::factory()->assignedToUser($holder)->create(['name' => 'Original name'])->refresh();
+        $asset = Asset::factory()->assignedToUser($holder)->create([
+            'name' => 'Original name',
+            'last_checkout' => '2026-12-14 09:00:00',
+        ])->refresh();
         $completed = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')->accepted()->create();
-        $pending = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')->pending()->create();
+        $pending = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')
+            ->for($holder, 'assignedTo')->pending()->create();
         $payload = [
             'return_reason' => 'replacement',
             'physically_received' => '1',
@@ -69,6 +73,7 @@ class MovementTest extends TestCase
         $this->postJson(route('api.asset.checkinbytagPath', $assetByTag->asset_tag), [
             'return_reason' => 'return',
             'physically_received' => true,
+            'assignment_version' => app(AssetReturnService::class)->version($assetByTag->fresh()),
         ])->assertStatusMessageIs('success');
 
         $this->postJson(route('api.asset.checkinbytag'), ['asset_tag' => $assetByTagFromBody->asset_tag])
@@ -220,6 +225,7 @@ class MovementTest extends TestCase
             'status_id' => Statuslabel::factory()->archived()->create()->id,
             'model_id' => $archived->model_id,
             'asset_tags' => $archived->asset_tag,
+            'assignment_version' => app(AssetReturnService::class)->version($archived->fresh()),
         ])->assertSessionHas('success');
 
         $this->actingAsForApi($actor)->deleteJson(route('api.assets.destroy', $removed))->assertStatusMessageIs('success');
@@ -241,7 +247,7 @@ class MovementTest extends TestCase
 
     public function test_api_reassignment_compares_both_id_and_type_and_keeps_original_snapshot(): void
     {
-        $actor = User::factory()->editAssets()->create();
+        $actor = User::factory()->editAssets()->checkinAssets()->checkoutAssets()->create();
         $holder = User::factory()->create(['id' => 40901]);
         $location = Location::factory()->create(['id' => $holder->id]);
         $asset = Asset::factory()->assignedToUser($holder)->create(['name' => 'Asset in use']);

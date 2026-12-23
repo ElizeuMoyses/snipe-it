@@ -18,7 +18,13 @@
 
 {{-- Page content --}}
 @section('inputFields')
-    
+    @if ($item->exists)
+        <input type="hidden" name="assignment_version" value="{{ app(\App\Services\AssetReturnService::class)->version($item) }}">
+        @error('assignment_version')
+            <div class="alert alert-danger" role="alert">{{ $message }}</div>
+        @enderror
+    @endif
+
     @include ('partials.forms.edit.company-select', ['translated_name' => trans('general.company'), 'fieldname' => 'company_id'])
 
 

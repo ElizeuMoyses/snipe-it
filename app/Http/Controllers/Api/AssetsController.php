@@ -29,6 +29,7 @@ use App\Services\AssetAssignmentMovement;
 use App\Observers\AssetObserver;
 use App\View\Label;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -37,6 +38,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 
 /**
  * This class controls all actions related to assets for
@@ -648,10 +650,21 @@ class AssetsController extends Controller
      */
     public function store(StoreAssetRequest $request): JsonResponse
     {
+        return AssetAssignmentMovement::transaction(fn () => $this->storeAsset($request));
+    }
+
+    private function storeAsset(StoreAssetRequest $request): JsonResponse
+    {
         $asset = new Asset;
         $asset->model()->associate(AssetModel::find((int) $request->input('model_id')));
 
-        $asset->fill($request->validated());
+        $attributes = $request->validated();
+        $checkout = $this->requestedCheckout($attributes);
+        if ($checkout) {
+            unset($attributes['assigned_to'], $attributes['assigned_type']);
+        }
+        $asset->fill($attributes);
+        $target = $this->validateAssignment($asset, $attributes, $checkout);
         $asset->created_by = auth()->id();
 
         /**
@@ -707,15 +720,10 @@ class AssetsController extends Controller
         }
 
         if ($asset->save()) {
-            if ($request->input('assigned_user')) {
-                $target = User::find(request('assigned_user'));
-            } elseif ($request->input('assigned_asset')) {
-                $target = Asset::find(request('assigned_asset'));
-            } elseif ($request->input('assigned_location')) {
-                $target = Location::find(request('assigned_location'));
-            }
-            if (isset($target)) {
-                $asset->checkOut($target, auth()->user(), date('Y-m-d H:i:s'), '', 'Checked out on asset creation', e($request->input('name')));
+            if ($target && ! $asset->checkOut($target, $request->user(), now()->toDateTimeString(), '', 'Checked out on asset creation', e($request->input('name')))) {
+                throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse(
+                    'error', null, trans('admin/hardware/message.checkout.error')
+                )));
             }
 
             if ($asset->image) {
@@ -753,19 +761,10 @@ class AssetsController extends Controller
     {
         $before = clone $asset;
         $attributes = $request->validated();
-        $target = null;
-        $location = null;
-
-        if ($request->filled('assigned_user') && ($target = User::find($request->input('assigned_user')))) {
-            $location = $target->location_id;
-        } elseif ($request->filled('assigned_asset') && ($target = Asset::find($request->input('assigned_asset')))) {
-            $location = $target->location_id;
-        } elseif ($request->filled('assigned_location') && ($target = Location::find($request->input('assigned_location')))) {
-            $location = $target->id;
-        }
+        $checkout = $this->requestedCheckout($attributes);
 
         // A checkout target is the final assignment, even if raw assignment fields are also supplied.
-        if ($target) {
+        if ($checkout) {
             unset($attributes['assigned_to'], $attributes['assigned_type']);
         }
 
@@ -777,6 +776,9 @@ class AssetsController extends Controller
         if ($request->has('company_id')) {
             $asset->company_id = Company::getIdForCurrentUser($request->validated()['company_id']);
         }
+        $target = $this->validateAssignment($asset, $attributes, $checkout, $before);
+        $location = $target instanceof Location ? $target->getKey() : $target?->location_id;
+
         if ($request->has('rtd_location_id') && ! $request->has('location_id')) {
             $asset->location_id = $request->validated()['rtd_location_id'];
         }
@@ -855,6 +857,86 @@ class AssetsController extends Controller
         }
 
         throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse('error', null, $asset->getErrors()), 200));
+    }
+
+    private function requestedCheckout(array $attributes): ?array
+    {
+        foreach (['assigned_user' => User::class, 'assigned_asset' => Asset::class, 'assigned_location' => Location::class] as $field => $type) {
+            if (isset($attributes[$field])) {
+                return [$field, $type, $attributes[$field]];
+            }
+        }
+
+        return null;
+    }
+
+    private function validateAssignment(Asset $asset, array $attributes, ?array $checkout, ?Asset $before = null): ?Model
+    {
+        if ($checkout) {
+            [$field, $type, $id] = $checkout;
+            if ($before?->assigned_to && ($before->assigned_type !== $type || (int) $before->assigned_to !== (int) $id)) {
+                $this->authorize('checkin', $before);
+            }
+            $this->authorize('checkout', $asset);
+
+            return $this->findAssignmentTarget($asset, $type, $id, $field);
+        }
+
+        $setsAssignment = array_key_exists('assigned_to', $attributes) || array_key_exists('assigned_type', $attributes);
+        if (! $setsAssignment && ! $asset->isDirty('company_id')) {
+            return null;
+        }
+
+        $changesAssignment = ! $before || ! AssetAssignmentMovement::sameAssignment($before, $asset);
+        if ($changesAssignment && $before?->assigned_to) {
+            $this->authorize('checkin', $before);
+        }
+
+        if ($asset->assigned_to !== null && $asset->assigned_type) {
+            if ($changesAssignment) {
+                $this->authorize('checkout', $asset);
+                $asset->last_checkout = $attributes['last_checkout'] ?? now();
+                if ($asset->last_checkout->isFuture()) {
+                    throw ValidationException::withMessages(['last_checkout' => trans('validation.before_or_equal', [
+                        'attribute' => 'last_checkout',
+                        'date' => now()->toDateTimeString(),
+                    ])]);
+                }
+            }
+            $this->findAssignmentTarget($asset, $asset->assigned_type, $asset->assigned_to, 'assigned_to');
+        }
+
+        return null;
+    }
+
+    private function findAssignmentTarget(Asset $asset, string $type, int $id, string $field): Model
+    {
+        $target = match ($type) {
+            User::class => User::query()->sharedLock()->find($id),
+            Asset::class => Asset::query()->sharedLock()->find($id),
+            Location::class => Location::query()->sharedLock()->find($id),
+            default => null,
+        };
+
+        if (! $target || $asset->is($target)) {
+            throw ValidationException::withMessages([$field => trans('validation.exists', ['attribute' => $field])]);
+        }
+
+        $this->validateAssignmentCompany($asset, $target, $field);
+
+        return $target;
+    }
+
+    private function validateAssignmentCompany(Asset $asset, Model $target, string $field): void
+    {
+        if (! Company::isCurrentUserHasAccess($target) || (
+            Setting::getSettings()->full_multiple_companies_support
+            && $target->company_id !== null
+            && $asset->company_id !== null
+            && (int) $target->company_id !== (int) $asset->company_id
+        )) {
+            throw ValidationException::withMessages([$field => trans('general.error_user_company')]);
+        }
     }
 
     /**
@@ -988,6 +1070,8 @@ class AssetsController extends Controller
             return response()->json(Helper::formatStandardApiResponse('error', $error_payload, 'Checkout target for asset '.e($asset->asset_tag).' is invalid - '.$error_payload['target_type'].' does not exist.'));
         }
 
+        $this->validateAssignmentCompany($asset, $target, 'assigned_'.$error_payload['target_type']);
+
         $checkout_at = request('checkout_at', date('Y-m-d H:i:s'));
         $expected_checkin = request('expected_checkin', null);
         $note = request('note', null);
@@ -1029,7 +1113,7 @@ class AssetsController extends Controller
     {
         $this->authorize('checkin', $asset);
         $request->validate(AssetAssignmentMovement::requestRules());
-        AssetAssignmentMovement::assertCurrentVersion($request, $asset);
+        AssetAssignmentMovement::assertCheckinAssignment($request, $asset);
         $before = clone $asset;
 
         $target = $asset->assignedTo;
@@ -1042,7 +1126,7 @@ class AssetsController extends Controller
         }
 
         $asset->expected_checkin = null;
-        $checkin_at = AssetAssignmentMovement::effectiveDate($request);
+        $checkin_at = AssetAssignmentMovement::effectiveDate($request, $asset);
         $asset->last_checkin = $checkin_at;
         AssetAssignmentMovement::unlink($asset);
         $asset->accepted = null;
@@ -1081,7 +1165,7 @@ class AssetsController extends Controller
             )));
         }
 
-        AssetAssignmentMovement::releaseCheckoutReferences($asset);
+        AssetAssignmentMovement::releaseLicenseSeats($asset);
         AssetAssignmentMovement::recordExit(
             $before,
             $asset,
@@ -1124,6 +1208,7 @@ class AssetsController extends Controller
             ], 'Asset with tag '.e($tag).' not found'));
         });
     }
+
 
     /**
      * Mark an asset as audited
