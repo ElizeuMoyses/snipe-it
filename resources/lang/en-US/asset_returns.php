@@ -2,6 +2,9 @@
 
 return [
     'title' => 'Asset return receipts',
+    'asset_action' => 'View return receipts for this asset',
+    'no_receipt' => 'This check-in will not generate a return receipt.',
+    'location_notice' => 'This asset is assigned to the location “:location”. Return receipts are only issued for assets assigned to a person.',
     'mine' => 'My receipts',
     'back' => 'Back',
     'management_help' => 'Open the PDF to print it. Download the file to share it with the former assignee.',

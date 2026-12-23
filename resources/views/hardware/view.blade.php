@@ -8,11 +8,6 @@
 
 @section('header_right')
     <x-button.info-panel-toggle/>
-    @can('manage', \App\Models\AssetReturnReceipt::class)
-        <a href="{{ route('hardware.return-receipts.index', $asset) }}" class="btn btn-default">
-            {{ trans('asset_returns.title') }}
-        </a>
-    @endcan
 @endsection
 
 {{-- Page content --}}
@@ -399,6 +394,14 @@
                     <x-slot:buttons>
                         <x-button.checkout permission="checkout" :item="$asset" :route="route('hardware.checkout.create', $asset->id)"/>
                         <x-button.checkin permission="checkin" :item="$asset" :route="route('hardware.checkin.create', $asset->id)"/>
+                        @can('manage', \App\Models\AssetReturnReceipt::class)
+                            <a href="{{ route('hardware.return-receipts.index', $asset) }}"
+                               class="btn btn-sm btn-theme hidden-print" data-tooltip="true"
+                               title="{{ trans('asset_returns.asset_action') }}"
+                               aria-label="{{ trans('asset_returns.asset_action') }}">
+                                <x-icon type="files" class="fa-fw"/>
+                            </a>
+                        @endcan
                         <x-button.edit :item="$asset" :route="route('hardware.edit', $asset->id)"/>
                         <x-button.clone :item="$asset" :route="route('clone/hardware', $asset->id)"/>
                         <x-button.note :item="$asset" :route="route('clone/hardware', $asset->id)"/>

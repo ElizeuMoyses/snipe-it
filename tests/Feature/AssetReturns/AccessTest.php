@@ -27,7 +27,16 @@ class AccessTest extends TestCase
         $userList = route('users.return-receipts.index', $employee);
 
         $this->actingAs($tech);
-        $this->get(route('hardware.show', $asset))->assertOk()->assertSee($assetList);
+        $response = $this->get(route('hardware.show', $asset))->assertOk();
+        $response->assertSeeInOrder([
+            'side-box',
+            $assetList,
+            'btn btn-sm',
+            'title="'.e(trans('asset_returns.asset_action')).'"',
+            'aria-label="'.e(trans('asset_returns.asset_action')).'"',
+            'box-profile',
+        ], false);
+        $this->assertSame(1, substr_count($response->getContent(), $assetList));
         $this->get(route('users.show', $employee))->assertOk()->assertSee($userList);
         $this->get($assetList)->assertOk()->assertSee($receipt->protocol)->assertSee($receipt->snapshot['employee']);
         $this->get($userList)->assertOk()->assertSee($receipt->protocol)->assertSee(route('asset-returns.show', $receipt));
@@ -166,6 +175,29 @@ class AccessTest extends TestCase
         $this->get($verify)->assertStatus(429);
     }
 
+    public function test_location_checkin_explains_why_there_is_no_receipt_without_showing_employee_fields(): void
+    {
+        $asset = Asset::factory()->assignedToLocation()->create();
+        $this->actingAs(User::factory()->checkinAssets()->create())
+            ->get(route('hardware.checkin.create', $asset))
+            ->assertOk()
+            ->assertSeeText(trans('asset_returns.no_receipt'))
+            ->assertSeeText(trans('asset_returns.location_notice', ['location' => $asset->assignedTo->name]))
+            ->assertDontSee('name="return_reason"', false)
+            ->assertDontSee('name="physically_received"', false);
+    }
+
+    public function test_checkin_from_another_asset_does_not_show_the_location_notice(): void
+    {
+        $parent = Asset::factory()->create();
+        $asset = Asset::factory()->create(['assigned_type' => Asset::class, 'assigned_to' => $parent->id]);
+        $this->actingAs(User::factory()->checkinAssets()->create())
+            ->get(route('hardware.checkin.create', $asset))
+            ->assertOk()
+            ->assertDontSeeText(trans('asset_returns.no_receipt'))
+            ->assertDontSee('name="return_reason"', false);
+    }
+
     public function test_checkin_confirmation_is_unchecked_and_stale_choices_are_cleared(): void
     {
         $employee = User::factory()->create();
@@ -178,6 +210,7 @@ class AccessTest extends TestCase
             'return_reason' => 'return',
             'physically_received' => '1',
         ]])->get($url)->assertOk()
+            ->assertDontSeeText(trans('asset_returns.no_receipt'))
             ->assertSee('name="assignment_version" value="'.app(AssetReturnService::class)->version($asset).'"', false)
             ->assertSee('name="return_reason"', false)
             ->assertSee('name="physically_received"', false);

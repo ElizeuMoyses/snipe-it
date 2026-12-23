@@ -205,6 +205,15 @@
                                                     @enderror
                                                 </div>
                                             </div>
+                                        @elseif ($asset->assignedTo instanceof \App\Models\Location)
+                                            <div class="form-group">
+                                                <div class="col-md-8 col-md-offset-3">
+                                                    <div class="well well-sm" role="note">
+                                                        <strong><x-icon type="info-circle"/> {{ trans('asset_returns.no_receipt') }}</strong>
+                                                        <div>{{ trans('asset_returns.location_notice', ['location' => $asset->assignedTo->name]) }}</div>
+                                                    </div>
+                                                </div>
+                                            </div>
                                         @endif
 
                                         <!-- Note -->
