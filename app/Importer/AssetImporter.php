@@ -2,11 +2,13 @@
 
 namespace App\Importer;
 
-use App\Events\CheckoutableCheckedIn;
+use App\Exceptions\AssetMovementRejected;
 use App\Models\Asset;
 use App\Models\Statuslabel;
 use App\Models\User;
+use App\Services\AssetAssignmentMovement;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Validation\ValidationException;
 
 class AssetImporter extends ItemImporter
 {
@@ -37,6 +39,11 @@ class AssetImporter extends ItemImporter
 
     protected function handle($row)
     {
+        $this->createAssetIfNotExists($row);
+    }
+
+    private function prepareRow(array $row): void
+    {
         // ItemImporter handles the general fetching.
         parent::handle($row);
 
@@ -58,8 +65,6 @@ class AssetImporter extends ItemImporter
                 }
             }
         }
-
-        $this->createAssetIfNotExists($row);
     }
 
     /**
@@ -73,6 +78,15 @@ class AssetImporter extends ItemImporter
      */
     public function createAssetIfNotExists(array $row)
     {
+        return AssetAssignmentMovement::transaction(function () use ($row) {
+            $this->prepareRow($row);
+
+            return $this->storeAsset($row);
+        });
+    }
+
+    private function storeAsset(array $row)
+    {
         $editingAsset = false;
         $asset_tag = $this->findCsvMatch($row, 'asset_tag');
 
@@ -83,9 +97,9 @@ class AssetImporter extends ItemImporter
         if ($this->findCsvMatch($row, 'id') != '') {
             // Override asset if an ID was given
             \Log::debug('Finding asset by ID: '.$this->findCsvMatch($row, 'id'));
-            $asset = Asset::with('assignedTo')->find($this->findCsvMatch($row, 'id'));
+            $asset = Asset::lockForUpdate()->find($this->findCsvMatch($row, 'id'));
         } else {
-            $asset = Asset::with('assignedTo')->where(['asset_tag' => (string) $asset_tag])->first();
+            $asset = Asset::where('asset_tag', (string) $asset_tag)->lockForUpdate()->first();
         }
 
         if ($asset) {
@@ -143,10 +157,30 @@ class AssetImporter extends ItemImporter
         /**
          * We use this to backdate the checkin action further down
          */
-        $checkin_date = date('Y-m-d H:i:s');
+        $checkin_date = now()->toDateTimeString();
         if ($this->item['last_checkin'] != '') {
             $item['last_checkin'] = $this->parseOrNullDate('last_checkin', 'datetime');
-            $checkout_date = $this->item['last_checkin'];
+            $checkin_date = $item['last_checkin'] ?? $checkin_date;
+            if ($item['last_checkin'] && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $this->item['last_checkin'])) {
+                $checkin_date = substr($item['last_checkin'], 0, 10);
+            }
+        }
+
+        $hasCheckoutTarget = isset($target) && $target !== false;
+        if ($hasCheckoutTarget && $asset->assigned_type === User::class && $asset->assigned_to
+            && ($target->getMorphClass() !== User::class || (int) $target->getKey() !== (int) $asset->assigned_to)) {
+            try {
+                if ($this->item['last_checkin'] !== '' && $item['last_checkin'] === null) {
+                    throw ValidationException::withMessages(['last_checkin' => trans('validation.date', [
+                        'attribute' => trans('admin/hardware/table.last_checkin_date'),
+                    ])]);
+                }
+                AssetAssignmentMovement::assertEffectiveDate($checkin_date, $asset, 'last_checkin');
+            } catch (ValidationException $exception) {
+                $this->addErrorToBag($asset, 'last_checkin', $exception->errors()['last_checkin'][0]);
+
+                throw new AssetMovementRejected(null);
+            }
         }
 
         /**
@@ -174,10 +208,9 @@ class AssetImporter extends ItemImporter
             $item['asset_eol_date'] = $this->parseOrNullDate('asset_eol_date');
         }
 
-        if ($editingAsset) {
-            $asset->update($item);
-        } else {
-            $asset->fill($item);
+        $asset->fill($item);
+        if ($asset->isDirty('model_id')) {
+            $asset->unsetRelation('model');
         }
 
         // If we're updating, we don't want to overwrite old fields.
@@ -190,25 +223,29 @@ class AssetImporter extends ItemImporter
         // This sets an attribute on the Loggable trait for the action log
         $asset->setImported(true);
 
-        if ($asset->save()) {
+        if ((! $editingAsset || ! $hasCheckoutTarget) && ! $asset->save()) {
+            $this->logError($asset, 'Asset "'.$this->item['name'].'"');
 
-            $this->log('Asset '.$this->item['name'].' with serial number '.$this->item['serial'].' was created');
-
-            // If we have a target to checkout to, lets do so.
-            // -- created_by is a property of the abstract class Importer, which this class inherits from and it's set by
-            // -- the class that needs to use it (command importer or GUI importer inside the project).
-            if (isset($target) && ($target !== false)) {
-                if (! is_null($asset->assigned_to)) {
-                    if ($asset->assigned_to != $target->id) {
-                        event(new CheckoutableCheckedIn($asset, $asset->assigned, auth()->user(), 'Checkin from CSV Importer', $checkin_date));
-                    }
-                }
-
-                $asset->fresh()->checkOut($target, $this->created_by, $checkout_date, null, 'Checkout from CSV Importer', $asset->name);
-            }
-
-            return;
+            throw new AssetMovementRejected(null);
         }
-        $this->logError($asset, 'Asset "'.$this->item['name'].'"');
+
+        // An imported checkout supersedes the current assignment only after it has been saved.
+        if ($hasCheckoutTarget && ! $asset->checkOut(
+            $target,
+            $this->created_by,
+            $checkout_date,
+            null,
+            'Checkout from CSV Importer',
+            $asset->name,
+            returnReason: 'import',
+            returnEffectiveAt: $checkin_date,
+            returnNote: 'Checkin from CSV Importer'
+        )) {
+            $this->logError($asset, 'Asset "'.$this->item['name'].'"');
+
+            throw new AssetMovementRejected(null);
+        }
+
+        $this->log('Asset '.$this->item['name'].' with serial number '.$this->item['serial'].' was created');
     }
 }

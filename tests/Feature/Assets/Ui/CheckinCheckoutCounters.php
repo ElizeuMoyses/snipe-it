@@ -6,6 +6,7 @@ use App\Models\Asset;
 use App\Models\AssetModel;
 use App\Models\Statuslabel;
 use App\Models\User;
+use App\Services\AssetReturnService;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -54,6 +55,7 @@ class CheckinCheckoutCounters extends TestCase
                 route('hardware.checkin.store', [$asset]),
                 [
                     'name' => 'Changed Name Again',
+                    'assignment_version' => app(AssetReturnService::class)->version($asset),
                 ],
             )->assertRedirect()->assertSessionHasNoErrors();
 

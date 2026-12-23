@@ -33,7 +33,7 @@ class StoreAssetTest extends TestCase
         $rtdLocation = Location::factory()->create();
         $status = Statuslabel::factory()->readyToDeploy()->create();
         $supplier = Supplier::factory()->create();
-        $user = User::factory()->createAssets()->create();
+        $user = User::factory()->createAssets()->checkoutAssets()->create();
         $userAssigned = User::factory()->create();
 
         $response = $this->actingAsForApi($user)
@@ -554,7 +554,7 @@ class StoreAssetTest extends TestCase
     {
         $model = AssetModel::factory()->create();
         $status = Statuslabel::factory()->readyToDeploy()->create();
-        $user = User::factory()->createAssets()->create();
+        $user = User::factory()->createAssets()->checkoutAssets()->create();
         $userAssigned = User::factory()->create();
 
         $this->settings->enableAutoIncrement();
@@ -640,7 +640,7 @@ class StoreAssetTest extends TestCase
         $model = AssetModel::factory()->create();
         $status = Statuslabel::factory()->readyToDeploy()->create();
         $location = Location::factory()->create();
-        $user = User::factory()->createAssets()->create();
+        $user = User::factory()->createAssets()->checkoutAssets()->create();
 
         $this->settings->enableAutoIncrement();
 
@@ -667,7 +667,7 @@ class StoreAssetTest extends TestCase
         $model = AssetModel::factory()->create();
         $status = Statuslabel::factory()->readyToDeploy()->create();
         $asset = Asset::factory()->create();
-        $user = User::factory()->createAssets()->create();
+        $user = User::factory()->createAssets()->checkoutAssets()->create();
 
         $this->settings->enableAutoIncrement();
 

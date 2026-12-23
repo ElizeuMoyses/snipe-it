@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 class CheckoutAcceptance extends Model
 {
@@ -95,7 +96,7 @@ class CheckoutAcceptance extends Model
      */
     public function isPending()
     {
-        return $this->accepted_at == null && $this->declined_at == null;
+        return ! $this->trashed() && $this->accepted_at === null && $this->declined_at === null;
     }
 
     /**
@@ -109,10 +110,41 @@ class CheckoutAcceptance extends Model
         return $this->assignedTo?->is($user);
     }
 
+    /** Re-read inside the response transaction, locking in the same order as asset movements. */
+    public function lockForResponse(): ?self
+    {
+        $isAsset = $this->checkoutable_type === (new Asset)->getMorphClass();
+        $asset = $isAsset ? Asset::lockForUpdate()->find($this->checkoutable_id) : null;
+        $record = self::lockForUpdate()->find($this->getKey());
+
+        if (! $record || $record->checkoutable_type !== $this->checkoutable_type
+            || (int) $record->checkoutable_id !== (int) $this->checkoutable_id) {
+            return null;
+        }
+
+        if ($isAsset) {
+            $record->setRelation('checkoutable', $asset);
+        }
+
+        return $record;
+    }
+
+    /** A pending asset acceptance is usable only by the current holder. */
+    public function hasCurrentCheckout(): bool
+    {
+        $item = $this->checkoutable;
+
+        if ($item instanceof Asset) {
+            return $this->assigned_to_id !== null
+                && $item->assigned_type === (new User)->getMorphClass()
+                && (int) $item->assigned_to === (int) $this->assigned_to_id;
+        }
+
+        return $item !== null;
+    }
+
     /**
-     * Add a record to the checkout_acceptance table ONLY.
-     * Do not add stuff here that doesn't have a corresponding column in the
-     * checkout_acceptances table or you'll get an error.
+     * Complete the acceptance while holding the response locks.
      *
      * @param string $signature_filename
      */
@@ -123,7 +155,9 @@ class CheckoutAcceptance extends Model
         $this->stored_eula = $eula;
         $this->stored_eula_file = $filename;
         $this->note = $note;
-        $this->save();
+        if (! $this->save()) {
+            throw new RuntimeException('The checkout acceptance could not be saved.');
+        }
 
         /**
          * Update state for the checked out item
@@ -132,7 +166,7 @@ class CheckoutAcceptance extends Model
     }
 
     /**
-     * Decline the checkout acceptance
+     * Decline the checkout acceptance while holding the response locks.
      *
      * @param string $signature_filename
      */
@@ -141,7 +175,9 @@ class CheckoutAcceptance extends Model
         $this->declined_at = now();
         $this->note = $note;
         $this->signature_filename = $signature_filename;
-        $this->save();
+        if (! $this->save()) {
+            throw new RuntimeException('The checkout decline could not be saved.');
+        }
 
         /**
          * Update state for the checked out item
@@ -174,6 +210,16 @@ class CheckoutAcceptance extends Model
     public function scopePending(Builder $query)
     {
         return $query->whereNull('accepted_at')->whereNull('declined_at');
+    }
+
+    public static function cancelPendingFor(Model $checkoutable, int $holderId): void
+    {
+        // The conditional soft delete locks and checks the current row in one statement.
+        self::pending()
+            ->where('checkoutable_type', $checkoutable->getMorphClass())
+            ->where('checkoutable_id', $checkoutable->getKey())
+            ->where('assigned_to_id', $holderId)
+            ->delete();
     }
 
     /**
@@ -234,16 +280,37 @@ class CheckoutAcceptance extends Model
     }
 
     /**
-     * Generate a secure token for public EULA signing
-     *
-     * @return string
+     * Generate a signing token if the pending acceptance still has the token we read.
      */
-    public function generateToken(): string
+    public function generateToken(): ?string
     {
-        $this->token = Str::random(64);
-        $this->token_expires_at = now()->addDays(config('eula.token_expiry_days', 30));
-        $this->save();
-        return $this->token;
+        if (! $this->exists || ! $this->isPending()) {
+            return null;
+        }
+
+        $values = [
+            'token' => Str::random(64),
+            'token_expires_at' => now()->addDays(config('eula.token_expiry_days', 30)),
+        ];
+        $updated = $this->newQuery()->pending()->whereKey($this->getKey())
+            ->where('token', $this->getRawOriginal('token'))
+            ->where('token_expires_at', $this->getRawOriginal('token_expires_at'))
+            ->update($values);
+
+        if ($updated === 1) {
+            $this->forceFill($values)->syncOriginalAttributes(array_keys($values));
+
+            return $this->token;
+        }
+
+        $current = $this->fresh();
+        if (! $current) {
+            return null;
+        }
+
+        $this->setRawAttributes($current->getAttributes(), true);
+
+        return $this->isPending() ? $this->token : null;
     }
 
     /**

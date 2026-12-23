@@ -138,12 +138,13 @@ class AssetCheckinTest extends TestCase
     {
         $asset = Asset::factory()->assignedToUser()->create();
 
-        $acceptance = CheckoutAcceptance::factory()->for($asset, 'checkoutable')->pending()->create();
+        $acceptance = CheckoutAcceptance::factory()->for($asset, 'checkoutable')
+            ->for($asset->assignedTo, 'assignedTo')->pending()->create();
 
         $this->actingAsForApi(User::factory()->checkinAssets()->create())
             ->postJson(route('api.asset.checkin', $asset));
 
-        $this->assertFalse($acceptance->exists(), 'Acceptance was not deleted');
+        $this->assertSoftDeleted($acceptance);
     }
 
     public function test_checkin_time_and_action_log_note_can_be_set()
@@ -151,8 +152,7 @@ class AssetCheckinTest extends TestCase
         Event::fake();
 
         $this->actingAsForApi(User::factory()->checkinAssets()->create())
-            ->postJson(route('api.asset.checkin', Asset::factory()->assignedToUser()->create()), [
-                // time is appended to the provided date in controller
+            ->postJson(route('api.asset.checkin', Asset::factory()->assignedToUser()->create(['last_checkout' => '2023-01-01 09:00:00'])), [
                 'checkin_at' => '2023-01-02',
                 'note' => 'hi there',
             ]);

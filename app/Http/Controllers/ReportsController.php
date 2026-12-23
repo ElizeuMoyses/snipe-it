@@ -38,10 +38,9 @@ use App\Http\Requests\CustomAssetReportRequest;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Http\RedirectResponse;
-use TCPDF;
+use App\Services\SignedAcceptanceReport;
 use ZipArchive;
-use Exception;
-use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * This controller handles all actions related to Reports for
@@ -1150,10 +1149,12 @@ class ReportsController extends Controller
         // Get acceptances and generate tokens for those missing them
         $acceptances = $query->get();
         foreach ($acceptances as $acceptance) {
-            if (!$acceptance->token || !$acceptance->isTokenValid()) {
+            if ($acceptance->isPending() && ! $acceptance->isTokenValid()) {
                 $acceptance->generateToken();
             }
         }
+        $acceptances = $acceptances->filter(fn (CheckoutAcceptance $acceptance) => $acceptance->isPending()
+            || ($showDeleted && $acceptance->trashed() && $acceptance->accepted_at === null && $acceptance->declined_at === null));
 
         $itemsForReport = $acceptances
             ->filter(fn ($unaccepted) => $unaccepted->checkoutable)
@@ -1245,16 +1246,11 @@ class ReportsController extends Controller
     {
         $this->authorize('reports.view');
 
-        if (!$acceptance = CheckoutAcceptance::pending()->find($acceptanceId)) {
-            // Redirect to the unaccepted assets report page with error
-            return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.bad_data'));
+        if (CheckoutAcceptance::pending()->whereKey($acceptanceId)->delete() === 1) {
+            return redirect()->route('reports/unaccepted_assets')->with('success', trans('admin/reports/general.acceptance_deleted'));
         }
 
-        if($acceptance->delete()) {
-            return redirect()->route('reports/unaccepted_assets')->with('success', trans('admin/reports/general.acceptance_deleted'));
-        } else {
-            return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.deletion_failed'));
-        }
+        return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.bad_data'));
     }
 
     /**
@@ -1576,512 +1572,83 @@ class ReportsController extends Controller
     {
         $this->authorize('reports.view');
 
-        $signature = CheckoutAcceptance::with(['assignedTo', 'checkoutable'])
-            ->whereNotNull('signature_filename')
-            ->findOrFail($id);
+        $signature = app(SignedAcceptanceReport::class)->find($id);
 
         return view('reports.eula-signature-detail', compact('signature'));
     }
 
-    /**
-     * Export EULA signature as PDF
-     *
-     * @param int $id
-     * @return Response
-     */
-    public function exportEulaSignaturePdf($id): Response
-    {
-        // 7.1 Validar permiss�es e buscar assinatura
-        $this->authorize('reports.view');
-
-        // Buscar assinatura com relacionamentos
-        $signature = CheckoutAcceptance::with(['assignedTo', 'checkoutable.model'])
-            ->whereNotNull('signature_filename')
-            ->whereNotNull('accepted_at')
-            ->findOrFail($id);
-
-        // Buscar configurações de marca e timezone
-        $settings = Setting::getSettings();
-        
-        // Configurar timezone padrão brasileiro
-        config(['app.timezone' => 'America/Sao_Paulo']);
-        date_default_timezone_set('America/Sao_Paulo');
-        
-        // Buscar o EULA que foi aceito (da coluna stored_eula)
-        $eulaText = null;
-        
-        // Debug: verificar o que temos na assinatura
-        \Log::info('Debug EULA PDF - Signature ID: ' . $signature->id);
-        \Log::info('Debug EULA PDF - stored_eula exists: ' . ($signature->stored_eula ? 'YES' : 'NO'));
-        \Log::info('Debug EULA PDF - stored_eula length: ' . strlen($signature->stored_eula ?? ''));
-        
-        if ($signature->stored_eula) {
-            // Usar o EULA armazenado na assinatura (markdown)
-            $eulaText = \App\Helpers\Helper::parseEscapedMarkedown($signature->stored_eula);
-            \Log::info('Debug EULA PDF - Parsed EULA length: ' . strlen($eulaText ?? ''));
-        } elseif ($signature->checkoutable) {
-            // Fallback: usar EULA padrão se não houver stored_eula
-            $eulaText = Setting::getDefaultEula();
-            \Log::info('Debug EULA PDF - Using default EULA');
-        }
-
-        try {
-            // 7.3 Configurar TCPDF
-            $pdf = new TCPDF(PDF_PAGE_ORIENTATION, PDF_UNIT, PDF_PAGE_FORMAT, true, 'UTF-8', false);
-            
-            // Definir metadados do PDF
-            $pdf->SetCreator('Snipe-IT');
-            $pdf->SetAuthor('Sistema Snipe-IT');
-            $pdf->SetTitle('Comprovante de Assinatura Digital - EULA');
-            $pdf->SetSubject('Comprovante de Assinatura EULA');
-            $pdf->SetKeywords('EULA, Assinatura, Digital, Comprovante');
-
-            // Configurar margens e orienta��o
-            $pdf->SetMargins(15, 27, 15);
-            $pdf->SetHeaderMargin(5);
-            $pdf->SetFooterMargin(10);
-            $pdf->SetAutoPageBreak(TRUE, 25);
-
-            // Adicionar p�gina
-            $pdf->AddPage();
-
-            // 7.4 Gerar conte�do do PDF
-            // Renderizar view HTML com configurações de marca e EULA
-            $html = view('reports.pdf.eula-signature', compact('signature', 'settings', 'eulaText'))->render();
-            
-            // Converter HTML para PDF com writeHTML()
-            $pdf->writeHTML($html, true, false, true, false, '');
-
-            $this->appendSignatureImageToPdf($pdf, $signature);
-            $this->appendPdfFooterNote($pdf, $signature);
-
-            // 7.5 Retornar PDF para download
-            // Nome do arquivo: eula_signature_{user_id}_{timestamp}.pdf
-            $filename = 'eula_signature_' . $signature->assigned_to_id . '_' . time() . '.pdf';
-            
-            // Log de gera��o bem-sucedida
-            Log::info('PDF de assinatura EULA gerado com sucesso', [
-                'signature_id' => $id,
-                'user_id' => $signature->assigned_to_id,
-                'filename' => $filename,
-                'generated_by' => auth()->id()
-            ]);
-
-            $pdfContent = $pdf->Output($filename, 'S');
-
-            // Output com modo 'D' (download)
-            return response($pdfContent, 200, [
-                'Content-Type' => 'application/pdf',
-                'Content-Disposition' => 'attachment; filename="' . $filename . '"',
-                'Content-Length' => strlen($pdfContent)
-            ]);
-
-        } catch (Exception $e) {
-            // Tratamento de erros com mensagem amig�vel
-            Log::error('Erro ao gerar PDF de assinatura EULA', [
-                'signature_id' => $id,
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-
-            return redirect()->back()
-                ->with('error', 'Erro ao gerar PDF da assinatura. Por favor, tente novamente.');
-        }
-    }
-
-    /**
-     * Export multiple EULA signatures as ZIP file
-     *
-     * @param Request $request
-     * @return Response
-     */
-    public function exportEulaSignaturesBatch(Request $request): Response
+    public function exportEulaSignaturePdf(int $id, SignedAcceptanceReport $report): Response
     {
         $this->authorize('reports.view');
+        [$name, $bytes] = $report->pdf($id);
 
-        try {
-            // 8.1 Validar requisi��o
-            $request->validate([
-                'ids' => 'required|array|max:100',
-                'ids.*' => 'integer|exists:checkout_acceptances,id'
-            ]);
-
-            $signatureIds = $request->input('ids', []);
-            
-            if (empty($signatureIds)) {
-                return redirect()->back()
-                    ->with('error', 'Nenhuma assinatura selecionada para exporta��o.');
-            }
-
-            if (count($signatureIds) > 100) {
-                return redirect()->back()
-                    ->with('error', 'M�ximo de 100 assinaturas podem ser exportadas por vez.');
-            }
-
-            // Verificar se IDs existem no banco
-            $existingSignatures = CheckoutAcceptance::whereIn('id', $signatureIds)
-                ->completed()
-                ->count();
-
-            if ($existingSignatures !== count($signatureIds)) {
-                return redirect()->back()
-                    ->with('error', 'Algumas assinaturas selecionadas n�o foram encontradas ou n�o est�o completas.');
-            }
-
-            // 8.2 Decidir estrat�gia de processamento
-            $signatureCount = count($signatureIds);
-            
-            if ($signatureCount <= 10) {
-                // Processar sincronamente
-                return $this->processBatchExportSync($signatureIds);
-            } else {
-                // Para mais de 10 assinaturas, ainda processar sincronamente
-                // mas com timeout maior e mais mem�ria
-                ini_set('max_execution_time', 300); // 5 minutos
-                ini_set('memory_limit', '512M');
-                
-                return $this->processBatchExportSync($signatureIds);
-            }
-
-        } catch (ValidationException $e) {
-            return redirect()->back()
-                ->withErrors($e->validator)
-                ->with('error', 'Dados inv�lidos fornecidos.');
-        } catch (Exception $e) {
-            Log::error('Error in batch EULA signature export', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-
-            return redirect()->back()
-                ->with('error', 'Erro interno do servidor. Por favor, tente novamente.');
-        }
+        return response($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$name.'"',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
-    /**
-     * Process batch export synchronously
-     *
-     * @param array $signatureIds
-     * @return Response
-     */
-    private function processBatchExportSync(array $signatureIds): Response
+    public function exportEulaSignaturesBatch(Request $request, SignedAcceptanceReport $report): BinaryFileResponse
     {
-        try {
-            // 8.3 Gerar PDFs individuais
-            $tempDir = storage_path('app/temp/eula_batch_' . time());
-            
-            if (!file_exists($tempDir)) {
-                mkdir($tempDir, 0755, true);
-            }
-
-            $pdfFiles = [];
-            $errors = [];
-
-            foreach ($signatureIds as $signatureId) {
-                try {
-                    $signature = CheckoutAcceptance::with(['assignedTo', 'checkoutable'])
-                        ->completed()
-                        ->findOrFail($signatureId);
-
-                    // Gerar PDF individual
-                    $pdfContent = $this->generateSignaturePdfContent($signature);
-                    
-                    // Salvar PDF temporariamente
-                    $filename = 'eula_signature_' . $signature->assignedTo->id . '_' . $signature->id . '.pdf';
-                    $filepath = $tempDir . '/' . $filename;
-                    
-                    file_put_contents($filepath, $pdfContent);
-                    $pdfFiles[] = [
-                        'path' => $filepath,
-                        'name' => $filename
-                    ];
-
-                } catch (Exception $e) {
-                    $errors[] = "Erro ao gerar PDF para assinatura ID {$signatureId}: " . $e->getMessage();
-                    Log::error('Error generating individual PDF in batch export', [
-                        'signature_id' => $signatureId,
-                        'error' => $e->getMessage()
-                    ]);
-                }
-            }
-
-            if (empty($pdfFiles)) {
-                // Limpar diret�rio tempor�rio
-                $this->cleanupTempDirectory($tempDir);
-                
-                return redirect()->back()
-                    ->with('error', 'N�o foi poss�vel gerar nenhum PDF. Erros: ' . implode('; ', $errors));
-            }
-
-            // 8.4 Criar arquivo ZIP
-            $zipFilename = 'eula_signatures_' . time() . '.zip';
-            $zipPath = $tempDir . '/' . $zipFilename;
-
-            $zip = new ZipArchive();
-            $zipResult = $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
-
-            if ($zipResult !== TRUE) {
-                $this->cleanupTempDirectory($tempDir);
-                
-                return redirect()->back()
-                    ->with('error', 'Erro ao criar arquivo ZIP: ' . $zipResult);
-            }
-
-            // Adicionar cada PDF ao ZIP
-            foreach ($pdfFiles as $pdfFile) {
-                $zip->addFile($pdfFile['path'], $pdfFile['name']);
-            }
-
-            $zip->close();
-
-            // Verificar se ZIP foi criado com sucesso
-            if (!file_exists($zipPath)) {
-                $this->cleanupTempDirectory($tempDir);
-                
-                return redirect()->back()
-                    ->with('error', 'Erro ao finalizar arquivo ZIP.');
-            }
-
-            // 8.5 Retornar ZIP para download
-            $zipSize = filesize($zipPath);
-            
-            // Log de exporta��o em lote
-            Log::info('EULA signatures batch export completed', [
-                'user_id' => auth()->id(),
-                'signature_count' => count($pdfFiles),
-                'errors_count' => count($errors),
-                'zip_size' => $zipSize,
-                'signature_ids' => $signatureIds
-            ]);
-
-            // Retornar arquivo para download e limpar ap�s envio
-            return response()->download($zipPath, $zipFilename)->deleteFileAfterSend(true);
-
-        } catch (Exception $e) {
-            // Limpar diret�rio tempor�rio em caso de erro
-            if (isset($tempDir)) {
-                $this->cleanupTempDirectory($tempDir);
-            }
-
-            Log::error('Error in processBatchExportSync', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
-
-            return redirect()->back()
-                ->with('error', 'Erro ao processar exporta��o em lote: ' . $e->getMessage());
-        }
-    }
-
-    /**
-     * Generate PDF content for a signature
-     *
-     * @param CheckoutAcceptance $signature
-     * @return string
-     */
-    private function generateSignaturePdfContent(CheckoutAcceptance $signature): string
-    {
-        // Usar o mesmo m�todo do PDF individual, mas retornar conte�do ao inv�s de download
-        $pdf = new TCPDF(PDF_PAGE_ORIENTATION, PDF_UNIT, PDF_PAGE_FORMAT, true, 'UTF-8', false);
-        
-        // Configura��es do PDF
-        $pdf->SetCreator('Snipe-IT');
-        $pdf->SetAuthor('Sistema Snipe-IT');
-        $pdf->SetTitle('Comprovante de Assinatura Digital - EULA');
-        $pdf->SetSubject('Assinatura EULA');
-        $pdf->SetKeywords('EULA, Assinatura, Digital, Snipe-IT');
-        
-        // Configurar margens
-        $pdf->SetMargins(15, 20, 15);
-        $pdf->SetHeaderMargin(10);
-        $pdf->SetFooterMargin(10);
-        
-        // Remover header e footer padr�o
-        $pdf->setPrintHeader(false);
-        $pdf->setPrintFooter(false);
-        
-        // Adicionar p�gina
-        $pdf->AddPage();
-        
-        // Gerar conte�do HTML
-        $html = view('reports.pdf.eula-signature', compact('signature'))->render();
-        
-        // Escrever HTML no PDF
-        $pdf->writeHTML($html, true, false, true, false, '');
-
-        $this->appendSignatureImageToPdf($pdf, $signature);
-        $this->appendPdfFooterNote($pdf, $signature);
-        
-        // Retornar conte�do do PDF
-        return $pdf->Output('', 'S');
-    }
-
-    /**
-     * Add the signature image directly to the PDF.
-     */
-    private function appendSignatureImageToPdf(TCPDF $pdf, CheckoutAcceptance $signature): void
-    {
-        if (!$signature->signature_filename) {
-            Log::info('Skipping PDF signature image because signature_filename is empty', [
-                'signature_id' => $signature->id,
-            ]);
-
-            return;
-        }
-
-        $signaturePath = $this->resolveSignatureImagePath($signature->signature_filename);
-
-        Log::info('Resolved signature image path for PDF export', [
-            'signature_id' => $signature->id,
-            'filename' => $signature->signature_filename,
-            'resolved_path' => $signaturePath,
+        $this->authorize('reports.view');
+        $validated = $request->validate([
+            'ids' => 'required|array|max:100',
+            'ids.*' => 'required|integer|distinct',
         ]);
 
-        if ($signaturePath === null) {
-            Log::warning('Signature image file not found for PDF export', [
-                'signature_id' => $signature->id,
-                'filename' => $signature->signature_filename,
-            ]);
-
-            return;
-        }
-
-        $imageWidth = 90.0;
-        $imageHeight = 28.0;
-        $imageSize = @getimagesize($signaturePath);
-
-        if (is_array($imageSize) && !empty($imageSize[0]) && !empty($imageSize[1])) {
-            $ratio = $imageSize[1] / max((float) $imageSize[0], 1.0);
-            $imageHeight = min(35.0, max(18.0, $imageWidth * $ratio));
-        }
-
-        $requiredHeight = 18.0 + $imageHeight;
-
-        if (($pdf->GetY() + $requiredHeight) > ($pdf->getPageHeight() - $pdf->getBreakMargin())) {
-            $pdf->AddPage();
-        }
-
-        $pdf->Ln(4);
-        $pdf->SetFont('dejavusans', 'B', 12);
-        $pdf->Cell(0, 0, 'Assinatura Digital', 0, 1, 'C');
-        $pdf->Ln(3);
-
-        $x = ($pdf->getPageWidth() - $imageWidth) / 2;
-        $y = $pdf->GetY();
-
-        try {
-            $pdf->Image($signaturePath, $x, $y, $imageWidth, $imageHeight, '', '', '', false, 300, '', false, false, 0);
-            $pdf->SetY($y + $imageHeight + 4);
-
-            Log::info('Signature image added to PDF successfully', [
-                'signature_id' => $signature->id,
-                'image_path' => $signaturePath,
-                'x' => $x,
-                'y' => $y,
-                'width' => $imageWidth,
-                'height' => $imageHeight,
-                'page' => $pdf->getPage(),
-            ]);
-        } catch (Exception $e) {
-            Log::warning('Could not add signature image to PDF', [
-                'signature_id' => $signature->id,
-                'image_path' => $signaturePath,
-                'error' => $e->getMessage(),
-            ]);
-        }
-
-        $pdf->SetFont('dejavusans', '', 10);
+        return $this->signedArchive($report, $validated['ids']);
     }
 
-    /**
-     * Add the footer note after the signature block.
-     */
-    private function appendPdfFooterNote(TCPDF $pdf, CheckoutAcceptance $signature): void
-    {
-        if (($pdf->GetY() + 16) > ($pdf->getPageHeight() - $pdf->getBreakMargin())) {
-            $pdf->AddPage();
-        }
-
-        $generatedAt = now()->timezone('America/Sao_Paulo')->format('d/m/Y \à\s H:i:s');
-        $footerHtml = '
-            <div style="font-size:7pt;color:#95a5a6;text-align:center;margin-top:10px;border-top:1px solid #ecf0f1;padding-top:5px;">
-                Este documento foi gerado automaticamente pelo sistema Snipe-IT.
-                A assinatura digital deste registro possui validade como comprovante de aceite do Termo de Uso.
-                <br/>
-                Registro #' . e($signature->id) . ' &mdash; Gerado em ' . e($generatedAt) . '
-            </div>';
-
-        $pdf->writeHTML($footerHtml, true, false, true, false, '');
-    }
-
-    /**
-     * Resolve the local path for a signature image.
-     */
-    private function resolveSignatureImagePath(string $filename): ?string
-    {
-        $candidates = [
-            storage_path('private_uploads/signatures/' . $filename),
-            config('app.private_uploads') . '/signatures/' . $filename,
-        ];
-
-        foreach (array_unique($candidates) as $candidate) {
-            if (is_string($candidate) && file_exists($candidate)) {
-                return $candidate;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Clean up temporary directory
-     *
-     * @param string $tempDir
-     * @return void
-     */
-    private function cleanupTempDirectory(string $tempDir): void
-    {
-        try {
-            if (is_dir($tempDir)) {
-                $files = glob($tempDir . '/*');
-                foreach ($files as $file) {
-                    if (is_file($file)) {
-                        unlink($file);
-                    }
-                }
-                rmdir($tempDir);
-            }
-        } catch (Exception $e) {
-            Log::warning('Could not cleanup temporary directory', [
-                'temp_dir' => $tempDir,
-                'error' => $e->getMessage()
-            ]);
-        }
-    }
-
-    /**
-     * Export all EULA signatures (alias for batch export)
-     *
-     * @param Request $request
-     * @return Response
-     */
-    public function exportEulaSignatures(Request $request): Response
+    public function exportEulaSignatures(SignedAcceptanceReport $report): BinaryFileResponse
     {
         $this->authorize('reports.view');
-
-        // Get all completed signature IDs
-        $signatureIds = CheckoutAcceptance::completed()
-            ->pluck('id')
-            ->toArray();
-
-        if (empty($signatureIds)) {
-            return redirect()->back()
-                ->with('error', 'Nenhuma assinatura EULA encontrada para exportação.');
+        $query = CheckoutAcceptance::completed()->where('signature_filename', '<>', '');
+        if (! Company::isCurrentUserAuthorized()) {
+            $company = auth()->user()->company_id;
+            $inCompany = fn ($q) => $q->withTrashed()->where('company_id', $company);
+            $query->whereHas('assignedTo', $inCompany)
+                ->whereHasMorph('checkoutable', [Asset::class, Accessory::class, Component::class, Consumable::class], $inCompany);
         }
 
-        // Use the existing batch export method
-        $request->merge(['ids' => $signatureIds]);
-        return $this->exportEulaSignaturesBatch($request);
+        $ids = $query->orderBy('id')->pluck('id')->all();
+        abort_if(empty($ids), 404);
+        // This list is resolved on the server. The interactive selection is capped separately.
+        set_time_limit(300);
+
+        return $this->signedArchive($report, $ids);
+    }
+
+    private function signedArchive(SignedAcceptanceReport $report, array $ids): BinaryFileResponse
+    {
+        // Keep the ZIP private until every entry is complete. Close regularly to release PDF buffers.
+        $path = tempnam(sys_get_temp_dir(), 'eula-');
+        abort_if($path === false, 500);
+        try {
+            foreach (array_chunk($ids, 25) as $index => $batch) {
+                $zip = new ZipArchive();
+                abort_unless($zip->open($path, $index === 0 ? ZipArchive::OVERWRITE : 0) === true, 500);
+                try {
+                    foreach ($batch as $id) {
+                        [$name, $bytes] = $report->pdf($id);
+                        abort_unless($zip->addFromString($name, $bytes), 500);
+                    }
+                } finally {
+                    $closed = $zip->close();
+                }
+                abort_unless($closed && is_file($path), 500);
+            }
+
+            return response()->download($path, 'termos-assinados.zip', [
+                'Content-Type' => 'application/zip',
+                'Cache-Control' => 'private, no-store',
+            ])->deleteFileAfterSend(true);
+        } catch (\Throwable $error) {
+            if (is_file($path)) {
+                unlink($path);
+            }
+            throw $error;
+        }
     }
 
     /**

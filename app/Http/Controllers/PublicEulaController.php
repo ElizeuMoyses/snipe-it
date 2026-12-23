@@ -12,11 +12,14 @@ use App\Models\Component;
 use App\Models\Consumable;
 use App\Models\Actionlog;
 use App\Rules\ValidCpf;
+use App\Services\CheckoutAcceptanceFiles;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Throwable;
 
 class PublicEulaController extends Controller
 {
@@ -442,22 +445,21 @@ class PublicEulaController extends Controller
             'signature_data' => ['required', 'string', 'regex:/^data:image\/png;base64,/', 'max:'.(24 + 4 * ceil($maxBytes / 3))],
             'signature_metadata' => 'nullable|string|json',
         ]);
-        $image = base64_decode(substr($request->signature_data, strlen('data:image/png;base64,')), true);
-        $size = $image ? @getimagesizefromstring($image) : false;
-        if (!$size || $size[2] !== IMAGETYPE_PNG || strlen($image) > $maxBytes
-            || $size[0] > 4096 || $size[1] > 2048 || !@imagecreatefromstring($image)) {
+        $image = CheckoutAcceptanceFiles::signatureImage($request->signature_data);
+        if ($image === null) {
             return response()->json(['message' => 'Assinatura inválida.'], 422);
         }
 
         $metadata = json_decode($request->signature_metadata ?? '{}', true);
         $filename = 'signature_'.$acceptance->id.'_'.Str::uuid().'.png';
         $signaturePath = 'private_uploads/signatures/'.$filename;
-        $pdfPath = null;
+        $files = new CheckoutAcceptanceFiles();
         try {
-            $signed = DB::transaction(function () use ($acceptance, $token, $agreed, $image, $metadata, $filename, $signaturePath, &$pdfPath) {
-                $record = CheckoutAcceptance::pending()->lockForUpdate()->find($acceptance->id);
-                abort_unless($record && $record->isTokenValid() && hash_equals($record->token, $token)
-                    && $this->verified($record, $token), 409);
+            $signed = DB::transaction(function () use ($acceptance, $token, $agreed, $image, $metadata, $filename, $signaturePath, $files) {
+                $record = $acceptance->lockForResponse();
+                abort_unless($record && $record->isPending() && $record->hasCurrentCheckout()
+                    && $record->assignedTo && $record->isTokenValid() && hash_equals($record->token, $token)
+                    && $this->verified($record, $token), 409, 'Este termo não está mais disponível para assinatura.');
 
                 $text = $this->getEulaText($record->checkoutable);
                 abort_unless(hash_equals($agreed, $this->termsHash($record, $text)), 409);
@@ -470,19 +472,20 @@ class PublicEulaController extends Controller
                 $record->signature_longitude = data_get($metadata, 'geolocation.longitude');
                 $record->accept($filename, $text);
 
-                $pdfPath = $this->receiptPath($record);
                 $pdf = $this->generateAcceptancePdf($record, $image);
-                if (!Storage::put($signaturePath, $image) || !Storage::put($pdfPath, $pdf)) {
-                    throw new \RuntimeException('Falha ao armazenar a assinatura ou o comprovante.');
-                }
+                $files->write($signaturePath, $image);
+                $files->write($this->receiptPath($record), $pdf);
 
                 return $record;
             });
-        } catch (\Throwable $error) {
-            if ($pdfPath) {
-                Storage::delete([$signaturePath, $pdfPath]);
+        } catch (Throwable $error) {
+            $files->discard();
+            if ($error instanceof HttpExceptionInterface) {
+                throw $error;
             }
-            throw $error;
+            report($error);
+
+            return response()->json(['message' => 'Não foi possível armazenar a assinatura. Tente novamente.'], 500);
         }
 
         $request->session()->forget([$key.'.agreed', $key.'.shown']);
@@ -547,7 +550,7 @@ class PublicEulaController extends Controller
             return null;
         }
 
-        return $acceptance;
+        return $acceptance->hasCurrentCheckout() && $acceptance->assignedTo ? $acceptance : null;
     }
 
     /**

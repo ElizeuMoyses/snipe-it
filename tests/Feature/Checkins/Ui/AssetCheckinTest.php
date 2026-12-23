@@ -9,6 +9,7 @@ use App\Models\LicenseSeat;
 use App\Models\Location;
 use App\Models\Statuslabel;
 use App\Models\User;
+use App\Services\AssetReturnService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
@@ -71,6 +72,7 @@ class AssetCheckinTest extends TestCase
                     'name' => 'Changed Name',
                     'status_id' => $status->id,
                     'location_id' => $location->id,
+                    'assignment_version' => $this->assignmentVersion($asset),
                 ],
             );
 
@@ -99,7 +101,7 @@ class AssetCheckinTest extends TestCase
         ]);
 
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route('hardware.checkin.store', [$asset]));
+            ->post(route('hardware.checkin.store', [$asset]), ['assignment_version' => $this->assignmentVersion($asset)]);
 
         $this->assertTrue($asset->refresh()->location()->is($rtdLocation));
         $this->assertHasTheseActionLogs($asset, ['create', 'checkin from']);
@@ -114,6 +116,7 @@ class AssetCheckinTest extends TestCase
             ->post(route('hardware.checkin.store', [$asset]), [
                 'location_id' => $location->id,
                 'update_default_location' => 0,
+                'assignment_version' => $this->assignmentVersion($asset),
             ]);
 
         $this->assertTrue($asset->refresh()->defaultLoc()->is($location));
@@ -127,7 +130,7 @@ class AssetCheckinTest extends TestCase
         $this->assertNotNull($asset->licenseseats->first()->assigned_to);
 
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route('hardware.checkin.store', [$asset]));
+            ->post(route('hardware.checkin.store', [$asset]), ['assignment_version' => $this->assignmentVersion($asset)]);
 
         $this->assertNull($asset->refresh()->licenseseats->first()->assigned_to);
     }
@@ -140,7 +143,7 @@ class AssetCheckinTest extends TestCase
         ]);
 
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route('hardware.checkin.store', [$asset]));
+            ->post(route('hardware.checkin.store', [$asset]), ['assignment_version' => $this->assignmentVersion($asset)]);
 
         $this->assertNull($asset->refresh()->rtd_location_id);
         $this->assertEquals($asset->location_id, $asset->rtd_location_id);
@@ -150,24 +153,25 @@ class AssetCheckinTest extends TestCase
     {
         $asset = Asset::factory()->assignedToUser()->create();
 
-        $acceptance = CheckoutAcceptance::factory()->for($asset, 'checkoutable')->pending()->create();
+        $acceptance = CheckoutAcceptance::factory()->for($asset, 'checkoutable')
+            ->for($asset->assignedTo, 'assignedTo')->pending()->create();
 
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route('hardware.checkin.store', [$asset]));
+            ->post(route('hardware.checkin.store', [$asset]), ['assignment_version' => $this->assignmentVersion($asset)]);
 
-        $this->assertFalse($acceptance->exists(), 'Acceptance was not deleted');
+        $this->assertSoftDeleted($acceptance);
     }
 
     public function test_checkin_time_and_action_log_note_can_be_set()
     {
         Event::fake([CheckoutableCheckedIn::class]);
+        $asset = Asset::factory()->assignedToUser()->create(['last_checkout' => '2023-01-01 09:00:00']);
 
         $this->actingAs(User::factory()->checkinAssets()->create())
-            ->post(route(
-                'hardware.checkin.store', [Asset::factory()->assignedToUser()->create()]
-            ), [
+            ->post(route('hardware.checkin.store', [$asset]), [
                 'checkin_at' => '2023-01-02',
                 'note' => 'hello',
+                'assignment_version' => $this->assignmentVersion($asset),
             ]);
 
         Event::assertDispatched(function (CheckoutableCheckedIn $event) {
@@ -196,7 +200,7 @@ class AssetCheckinTest extends TestCase
         $asset->forceSave();
 
         $this->actingAs(User::factory()->admin()->create())
-            ->post(route('hardware.checkin.store', $asset))
+            ->post(route('hardware.checkin.store', $asset), ['assignment_version' => $this->assignmentVersion($asset)])
             ->assertStatus(302)
             ->assertSessionHas('error')
             ->assertRedirect(route('hardware.show', $asset));
@@ -210,6 +214,7 @@ class AssetCheckinTest extends TestCase
             ->from(route('hardware.index'))
             ->post(route('hardware.checkin.store', $asset), [
                 'redirect_option' => 'index',
+                'assignment_version' => $this->assignmentVersion($asset),
             ])
             ->assertStatus(302)
             ->assertRedirect(route('hardware.index'));
@@ -223,9 +228,15 @@ class AssetCheckinTest extends TestCase
             ->from(route('hardware.index'))
             ->post(route('hardware.checkin.store', $asset), [
                 'redirect_option' => 'item',
+                'assignment_version' => $this->assignmentVersion($asset),
             ])
             ->assertStatus(302)
             ->assertSessionHasNoErrors()
             ->assertRedirect(route('hardware.show', $asset));
+    }
+
+    private function assignmentVersion(Asset $asset): string
+    {
+        return app(AssetReturnService::class)->version($asset->fresh());
     }
 }

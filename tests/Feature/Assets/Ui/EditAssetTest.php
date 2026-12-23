@@ -8,6 +8,7 @@ use App\Models\AssetModel;
 use App\Models\Location;
 use App\Models\StatusLabel;
 use App\Models\User;
+use App\Services\AssetReturnService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
@@ -41,7 +42,7 @@ class EditAssetTest extends TestCase
                     'redirect_option' => 'index',
                     'name' => 'New name',
                     'asset_tags' => 'New Asset Tag',
-                    'status_id' => StatusLabel::factory()->create()->id,
+                    'status_id' => StatusLabel::factory()->rtd()->create()->id,
                     'model_id' => AssetModel::factory()->create()->id,
                 ])
             ->assertStatus(302)
@@ -83,12 +84,13 @@ class EditAssetTest extends TestCase
 
         $currentTimestamp = now();
 
-        $this->actingAs(User::factory()->viewAssets()->editAssets()->create())
+        $this->actingAs(User::factory()->viewAssets()->editAssets()->checkinAssets()->create())
             ->from(route('hardware.edit', $asset))
             ->put(route('hardware.update', $asset), [
                 'status_id' => $achived_status->id,
                 'model_id' => $asset->model_id,
                 'asset_tags' => $asset->asset_tag,
+                'assignment_version' => app(AssetReturnService::class)->version($asset->fresh()),
             ],
             )
             ->assertStatus(302);

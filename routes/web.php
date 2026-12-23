@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Account;
 use App\Http\Controllers\ActionlogController;
+use App\Http\Controllers\Assets\AssetReturnReceiptsController;
 use App\Http\Controllers\Auth\ForgotPasswordController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Auth\ResetPasswordController;
@@ -34,12 +35,31 @@ use App\Http\Controllers\ContractStatusLabelsController;
 use App\Http\Controllers\ContractTypesController;
 use App\Http\Controllers\SuppliersController;
 use App\Http\Controllers\ViewAssetsController;
+use App\Http\Middleware\AssetCountForSidebar;
+use App\Http\Middleware\CheckForTwoFactor;
+use App\Http\Middleware\CheckUserIsActivated;
 use App\Livewire\Importer;
 use App\Models\ReportTemplate;
+use Illuminate\Session\Middleware\AuthenticateSession;
 use Illuminate\Support\Facades\Route;
+use Laravel\Passport\Http\Middleware\CreateFreshApiToken;
 use Tabuna\Breadcrumbs\Trail;
 
 Route::group(['middleware' => 'auth'], function () {
+    Route::get('hardware/{asset}/return-receipts', [AssetReturnReceiptsController::class, 'forAsset'])
+        ->whereNumber('asset')->withTrashed()->name('hardware.return-receipts.index');
+    Route::get('users/{user}/return-receipts', [AssetReturnReceiptsController::class, 'forUser'])
+        ->whereNumber('user')->withTrashed()->name('users.return-receipts.index');
+
+    Route::prefix('asset-returns')->name('asset-returns.')->group(function () {
+        Route::get('{receipt}/pdf', [AssetReturnReceiptsController::class, 'show'])
+            ->whereNumber('receipt')->name('show');
+        Route::get('{receipt}/download', [AssetReturnReceiptsController::class, 'download'])
+            ->whereNumber('receipt')->name('download');
+        Route::post('{receipt}/retry', [AssetReturnReceiptsController::class, 'retry'])
+            ->whereNumber('receipt')->name('retry');
+    });
+
     // Inventory evidence dashboard (read-only, existing asset permissions).
     Route::get('computer-health', [\App\Http\Controllers\ComputerHealthController::class, 'index'])->name('computer-health.index');
     Route::get('computer-health/data', [\App\Http\Controllers\ComputerHealthController::class, 'data'])->name('computer-health.data');
@@ -443,6 +463,14 @@ Route::group(['prefix' => 'account', 'middleware' => ['auth']], function () {
         ->breadcrumbs(fn (Trail $trail) =>
         $trail->parent('home')
             ->push(trans('general.manage_api_keys'), route('user.api')));
+
+    Route::prefix('return-receipts')->name('account.return-receipts.')->group(function () {
+        Route::get('/', [AssetReturnReceiptsController::class, 'mine'])->name('index');
+        Route::get('{receipt}/pdf', [AssetReturnReceiptsController::class, 'showMine'])
+            ->whereNumber('receipt')->name('show');
+        Route::get('{receipt}/download', [AssetReturnReceiptsController::class, 'downloadMine'])
+            ->whereNumber('receipt')->name('download');
+    });
 
     // View Assets
     Route::get('view-assets', [ViewAssetsController::class, 'getIndex'])
@@ -857,6 +885,18 @@ Route::group(['middleware' => 'web'], function () {
 | These routes are public and don't require authentication
 |
 */
+
+Route::get('asset-returns/verify/{token}', [AssetReturnReceiptsController::class, 'verify'])
+    ->where('token', '[a-f0-9]{64}')
+    ->withoutMiddleware([
+        AssetCountForSidebar::class,
+        AuthenticateSession::class,
+        CheckForTwoFactor::class,
+        CheckUserIsActivated::class,
+        CreateFreshApiToken::class,
+    ])
+    ->middleware('throttle:asset-returns.verify')
+    ->name('asset-returns.verify');
 
 Route::prefix('eula')->name('eula.')->group(function () {
     Route::get('sign/{token}', [PublicEulaController::class, 'showStep1'])->name('sign.step1');
