@@ -30,6 +30,7 @@ return [
     'undeployable_tooltip' => 'This asset has a status label that is undeployable and cannot be checked out at this time.',
     'view' => 'View Asset',
     'csv_error' => 'You have an error in your CSV file:',
+    'history_invalid_dates' => 'Use a valid checkout date up to the present and a check-in date on or after checkout.',
     'history_assignment_conflict' => 'This history row conflicts with the current asset assignment. Check in the asset before assigning it to someone else.',
     'history_acceptance_conflict' => 'This asset has a pending acceptance. Resolve it before importing an open checkout.',
     'history_assignment_help' => 'An open checkout can assign an unassigned asset if it has no pending acceptance. A completed checkout adds history without changing the current assignment.',

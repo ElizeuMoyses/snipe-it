@@ -8,6 +8,7 @@ use App\Models\Statuslabel;
 use App\Models\User;
 use App\Services\AssetAssignmentMovement;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Validation\ValidationException;
 
 class AssetImporter extends ItemImporter
 {
@@ -38,6 +39,11 @@ class AssetImporter extends ItemImporter
 
     protected function handle($row)
     {
+        $this->createAssetIfNotExists($row);
+    }
+
+    private function prepareRow(array $row): void
+    {
         // ItemImporter handles the general fetching.
         parent::handle($row);
 
@@ -59,8 +65,6 @@ class AssetImporter extends ItemImporter
                 }
             }
         }
-
-        $this->createAssetIfNotExists($row);
     }
 
     /**
@@ -74,7 +78,11 @@ class AssetImporter extends ItemImporter
      */
     public function createAssetIfNotExists(array $row)
     {
-        return AssetAssignmentMovement::transaction(fn () => $this->storeAsset($row));
+        return AssetAssignmentMovement::transaction(function () use ($row) {
+            $this->prepareRow($row);
+
+            return $this->storeAsset($row);
+        });
     }
 
     private function storeAsset(array $row)
@@ -149,10 +157,30 @@ class AssetImporter extends ItemImporter
         /**
          * We use this to backdate the checkin action further down
          */
-        $checkin_date = date('Y-m-d H:i:s');
+        $checkin_date = now()->toDateTimeString();
         if ($this->item['last_checkin'] != '') {
             $item['last_checkin'] = $this->parseOrNullDate('last_checkin', 'datetime');
             $checkin_date = $item['last_checkin'] ?? $checkin_date;
+            if ($item['last_checkin'] && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $this->item['last_checkin'])) {
+                $checkin_date = substr($item['last_checkin'], 0, 10);
+            }
+        }
+
+        $hasCheckoutTarget = isset($target) && $target !== false;
+        if ($hasCheckoutTarget && $asset->assigned_type === User::class && $asset->assigned_to
+            && ($target->getMorphClass() !== User::class || (int) $target->getKey() !== (int) $asset->assigned_to)) {
+            try {
+                if ($this->item['last_checkin'] !== '' && $item['last_checkin'] === null) {
+                    throw ValidationException::withMessages(['last_checkin' => trans('validation.date', [
+                        'attribute' => trans('admin/hardware/table.last_checkin_date'),
+                    ])]);
+                }
+                AssetAssignmentMovement::assertEffectiveDate($checkin_date, $asset, 'last_checkin');
+            } catch (ValidationException $exception) {
+                $this->addErrorToBag($asset, 'last_checkin', $exception->errors()['last_checkin'][0]);
+
+                throw new AssetMovementRejected(null);
+            }
         }
 
         /**
@@ -195,7 +223,6 @@ class AssetImporter extends ItemImporter
         // This sets an attribute on the Loggable trait for the action log
         $asset->setImported(true);
 
-        $hasCheckoutTarget = isset($target) && $target !== false;
         if ((! $editingAsset || ! $hasCheckoutTarget) && ! $asset->save()) {
             $this->logError($asset, 'Asset "'.$this->item['name'].'"');
 

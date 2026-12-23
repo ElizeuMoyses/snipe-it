@@ -31,8 +31,7 @@ class CleanIncorrectCheckoutAcceptances extends Command
         $deletions = 0;
         $skips = 0;
 
-        // This walks *every* checkoutacceptance. That's gnarly. But necessary
-        $this->withProgressBar(CheckoutAcceptance::all(), function ($checkoutAcceptance) use (&$deletions, &$skips) {
+        $this->withProgressBar(CheckoutAcceptance::pending()->get(), function ($checkoutAcceptance) use (&$deletions, &$skips) {
             $item = $checkoutAcceptance->checkoutable;
             $checkout_to_id = $checkoutAcceptance->assigned_to_id;
             if (is_null($item)) {
@@ -52,8 +51,11 @@ class CleanIncorrectCheckoutAcceptances extends Command
                     // were _created_, not when they were alleged to have happened - those created_at times need to be within 'X' seconds of
                     // each other (currently 5)
                     if ($assetlog->created_at->diffInSeconds($checkoutAcceptance->created_at, true) <= 5) { // we're allowing for five _ish_ seconds of slop
-                        $deletions++;
-                        $checkoutAcceptance->forceDelete(); // HARD delete this record; it should have never been
+                        // Hard delete the incorrect record only while it is still pending.
+                        $deleted = CheckoutAcceptance::pending()->whereKey($checkoutAcceptance->getKey())
+                            ->whereNull($checkoutAcceptance->getDeletedAtColumn())->forceDelete();
+                        $deletions += $deleted;
+                        $skips += 1 - $deleted;
 
                         return;
                     } else {

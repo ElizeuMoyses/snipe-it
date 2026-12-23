@@ -280,16 +280,37 @@ class CheckoutAcceptance extends Model
     }
 
     /**
-     * Generate a secure token for public EULA signing
-     *
-     * @return string
+     * Generate a signing token if the pending acceptance still has the token we read.
      */
-    public function generateToken(): string
+    public function generateToken(): ?string
     {
-        $this->token = Str::random(64);
-        $this->token_expires_at = now()->addDays(config('eula.token_expiry_days', 30));
-        $this->save();
-        return $this->token;
+        if (! $this->exists || ! $this->isPending()) {
+            return null;
+        }
+
+        $values = [
+            'token' => Str::random(64),
+            'token_expires_at' => now()->addDays(config('eula.token_expiry_days', 30)),
+        ];
+        $updated = $this->newQuery()->pending()->whereKey($this->getKey())
+            ->where('token', $this->getRawOriginal('token'))
+            ->where('token_expires_at', $this->getRawOriginal('token_expires_at'))
+            ->update($values);
+
+        if ($updated === 1) {
+            $this->forceFill($values)->syncOriginalAttributes(array_keys($values));
+
+            return $this->token;
+        }
+
+        $current = $this->fresh();
+        if (! $current) {
+            return null;
+        }
+
+        $this->setRawAttributes($current->getAttributes(), true);
+
+        return $this->isPending() ? $this->token : null;
     }
 
     /**

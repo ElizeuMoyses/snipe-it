@@ -319,6 +319,65 @@ class MovementTest extends TestCase
         $this->assertNotEquals(AssetReturnReceipt::sole()->user_id, $asset->refresh()->assigned_to);
     }
 
+    public function test_operational_import_rejects_invalid_return_dates_and_continues_with_valid_rows(): void
+    {
+        $actor = User::factory()->superuser()->create();
+        $newHolder = User::factory()->create();
+        $checkoutAt = now()->subDay()->setTime(12, 0);
+        $future = Asset::factory()->assignedToUser()->create([
+            'name' => 'Future checkin asset',
+            'last_checkout' => $checkoutAt,
+        ]);
+        $tooEarly = Asset::factory()->assignedToUser()->create([
+            'name' => 'Early checkin asset',
+            'last_checkout' => $checkoutAt,
+        ]);
+        $valid = Asset::factory()->assignedToUser()->create(['last_checkout' => $checkoutAt]);
+        $pending = CheckoutAcceptance::factory()->withoutActionLog()->for($future, 'checkoutable')
+            ->for($future->assignedTo, 'assignedTo')->pending()->create();
+
+        $file = new AssetsImportFileBuilder;
+        $file->push(array_replace($file->definition(), [
+            'tag' => $future->asset_tag,
+            'assigneeUsername' => 'rejected-future-checkin',
+            'Last Checkin Date' => now()->addDay()->toDateString(),
+        ]));
+        $file->push(array_replace($file->definition(), [
+            'tag' => $tooEarly->asset_tag,
+            'assigneeUsername' => 'rejected-early-checkin',
+            'Last Checkin Date' => $checkoutAt->copy()->subHour()->toDateTimeString(),
+        ]));
+        $file->push(array_replace($file->definition(), [
+            'tag' => $valid->asset_tag,
+            'assigneeUsername' => $newHolder->username,
+            'Last Checkin Date' => $checkoutAt->toDateString(),
+        ]));
+        $import = Import::factory()->asset()->create(['file_path' => $file->saveToImportsDirectory()]);
+        $params = [
+            'import' => $import->id,
+            'import-type' => 'asset',
+            'import-update' => true,
+            'column-mappings' => ['Last Checkin Date' => 'last_checkin'],
+        ];
+
+        $this->actingAsForApi($actor)->postJson(route('api.imports.importFile', $params), $params)
+            ->assertStatus(500)
+            ->assertStatusMessageIs('import-errors')
+            ->assertJsonPath('messages.Future checkin asset.last_checkin.last_checkin.0', trans('asset_returns.future_checkin'))
+            ->assertJsonPath('messages.Early checkin asset.last_checkin.last_checkin.0', trans('asset_returns.checkin_before_checkout'));
+
+        $this->assertEquals($future->assigned_to, $future->fresh()->assigned_to);
+        $this->assertEquals($tooEarly->assigned_to, $tooEarly->fresh()->assigned_to);
+        $this->assertNotSoftDeleted($pending);
+        $this->assertDatabaseMissing('users', ['username' => 'rejected-future-checkin']);
+        $this->assertDatabaseMissing('users', ['username' => 'rejected-early-checkin']);
+        $this->assertEquals($newHolder->id, $valid->fresh()->assigned_to);
+        $receipt = AssetReturnReceipt::sole();
+        $this->assertEquals($valid->id, $receipt->asset_id);
+        $this->assertSame($checkoutAt->toDateString(), $receipt->effective_at->toDateString());
+        $this->assertTrue($receipt->snapshot['date_only']);
+    }
+
     public function test_decline_releases_the_current_holder_and_ignores_a_superseded_acceptance(): void
     {
         $holder = User::factory()->create();

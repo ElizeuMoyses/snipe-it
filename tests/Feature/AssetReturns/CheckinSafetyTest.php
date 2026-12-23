@@ -262,6 +262,52 @@ class CheckinSafetyTest extends TestCase
         $this->assertDatabaseCount('asset_return_receipts', 0);
     }
 
+    public static function newAssignmentPaths(): array
+    {
+        return ['checkout endpoint' => [true], 'direct assignment patch' => [false]];
+    }
+
+    #[DataProvider('newAssignmentPaths')]
+    public function test_new_assignment_cancels_stale_acceptance_for_the_recipient_of_a_free_asset(bool $checkout): void
+    {
+        Mail::fake();
+        $holder = User::factory()->create();
+        $otherHolder = User::factory()->create();
+        $asset = Asset::factory()->create(['status_id' => Statuslabel::factory()->rtd()->create()->id]);
+        $asset->model->category->update(['require_acceptance' => true]);
+        $stale = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')
+            ->for($holder, 'assignedTo')->pending()->create();
+        $signed = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')
+            ->for($holder, 'assignedTo')->accepted()->create();
+        $otherPending = CheckoutAcceptance::factory()->withoutActionLog()->for($asset, 'checkoutable')
+            ->for($otherHolder, 'assignedTo')->pending()->create();
+        $this->assertNull($asset->fresh()->assigned_to);
+
+        $this->actingAsForApi(User::factory()->superuser()->create());
+        if ($checkout) {
+            $this->postJson(route('api.asset.checkout', $asset), [
+                'checkout_to_type' => 'user',
+                'assigned_user' => $holder->id,
+            ])->assertStatusMessageIs('success');
+        } else {
+            $this->patchJson(route('api.assets.update', $asset), [
+                'assigned_type' => User::class,
+                'assigned_to' => $holder->id,
+            ])->assertStatusMessageIs('success');
+        }
+
+        $this->assertEquals($holder->id, $asset->fresh()->assigned_to);
+        $this->assertSoftDeleted($stale);
+        $this->assertNotSoftDeleted($signed);
+        $this->assertNotSoftDeleted($otherPending);
+        $this->assertSame($checkout ? 1 : 0, CheckoutAcceptance::pending()
+            ->where('checkoutable_type', Asset::class)
+            ->where('checkoutable_id', $asset->id)
+            ->where('assigned_to_id', $holder->id)
+            ->count());
+        $this->assertDatabaseCount('asset_return_receipts', 0);
+    }
+
     public function test_api_rejects_missing_deleted_and_cross_company_assignment_targets(): void
     {
         $this->settings->enableMultipleFullCompanySupport();

@@ -1149,10 +1149,12 @@ class ReportsController extends Controller
         // Get acceptances and generate tokens for those missing them
         $acceptances = $query->get();
         foreach ($acceptances as $acceptance) {
-            if (!$acceptance->token || !$acceptance->isTokenValid()) {
+            if ($acceptance->isPending() && ! $acceptance->isTokenValid()) {
                 $acceptance->generateToken();
             }
         }
+        $acceptances = $acceptances->filter(fn (CheckoutAcceptance $acceptance) => $acceptance->isPending()
+            || ($showDeleted && $acceptance->trashed() && $acceptance->accepted_at === null && $acceptance->declined_at === null));
 
         $itemsForReport = $acceptances
             ->filter(fn ($unaccepted) => $unaccepted->checkoutable)
@@ -1244,16 +1246,11 @@ class ReportsController extends Controller
     {
         $this->authorize('reports.view');
 
-        if (!$acceptance = CheckoutAcceptance::pending()->find($acceptanceId)) {
-            // Redirect to the unaccepted assets report page with error
-            return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.bad_data'));
+        if (CheckoutAcceptance::pending()->whereKey($acceptanceId)->delete() === 1) {
+            return redirect()->route('reports/unaccepted_assets')->with('success', trans('admin/reports/general.acceptance_deleted'));
         }
 
-        if($acceptance->delete()) {
-            return redirect()->route('reports/unaccepted_assets')->with('success', trans('admin/reports/general.acceptance_deleted'));
-        } else {
-            return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.deletion_failed'));
-        }
+        return redirect()->route('reports/unaccepted_assets')->with('error', trans('general.bad_data'));
     }
 
     /**
@@ -1600,21 +1597,47 @@ class ReportsController extends Controller
             'ids.*' => 'required|integer|distinct',
         ]);
 
-        // One private temporary archive per request. Never ship a partial or mixed batch.
+        return $this->signedArchive($report, $validated['ids']);
+    }
+
+    public function exportEulaSignatures(SignedAcceptanceReport $report): BinaryFileResponse
+    {
+        $this->authorize('reports.view');
+        $query = CheckoutAcceptance::completed()->where('signature_filename', '<>', '');
+        if (! Company::isCurrentUserAuthorized()) {
+            $company = auth()->user()->company_id;
+            $inCompany = fn ($q) => $q->withTrashed()->where('company_id', $company);
+            $query->whereHas('assignedTo', $inCompany)
+                ->whereHasMorph('checkoutable', [Asset::class, Accessory::class, Component::class, Consumable::class], $inCompany);
+        }
+
+        $ids = $query->orderBy('id')->pluck('id')->all();
+        abort_if(empty($ids), 404);
+        // This list is resolved on the server. The interactive selection is capped separately.
+        set_time_limit(300);
+
+        return $this->signedArchive($report, $ids);
+    }
+
+    private function signedArchive(SignedAcceptanceReport $report, array $ids): BinaryFileResponse
+    {
+        // Keep the ZIP private until every entry is complete. Close regularly to release PDF buffers.
         $path = tempnam(sys_get_temp_dir(), 'eula-');
         abort_if($path === false, 500);
-        $zip = new ZipArchive();
         try {
-            abort_unless($zip->open($path, ZipArchive::OVERWRITE) === true, 500);
-            try {
-                foreach ($validated['ids'] as $id) {
-                    [$name, $bytes] = $report->pdf($id);
-                    abort_unless($zip->addFromString($name, $bytes), 500);
+            foreach (array_chunk($ids, 25) as $index => $batch) {
+                $zip = new ZipArchive();
+                abort_unless($zip->open($path, $index === 0 ? ZipArchive::OVERWRITE : 0) === true, 500);
+                try {
+                    foreach ($batch as $id) {
+                        [$name, $bytes] = $report->pdf($id);
+                        abort_unless($zip->addFromString($name, $bytes), 500);
+                    }
+                } finally {
+                    $closed = $zip->close();
                 }
-            } finally {
-                $closed = $zip->close();
+                abort_unless($closed && is_file($path), 500);
             }
-            abort_unless($closed && is_file($path), 500);
 
             return response()->download($path, 'termos-assinados.zip', [
                 'Content-Type' => 'application/zip',
@@ -1626,14 +1649,6 @@ class ReportsController extends Controller
             }
             throw $error;
         }
-    }
-
-    public function exportEulaSignatures(Request $request, SignedAcceptanceReport $report): BinaryFileResponse
-    {
-        $this->authorize('reports.view');
-        $request->merge(['ids' => CheckoutAcceptance::completed()->where('signature_filename', '<>', '')->pluck('id')->all()]);
-
-        return $this->exportEulaSignaturesBatch($request, $report);
     }
 
     /**

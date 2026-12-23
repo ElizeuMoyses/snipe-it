@@ -113,9 +113,43 @@ class HistoryImportTest extends TestCase
         $this->assertDatabaseCount('asset_return_receipts', 0);
     }
 
-    private function importHistory(Asset $asset, User $user, string $checkinDate = ''): TestResponse
+    public function test_open_history_starts_a_new_cycle_without_recording_a_future_checkin(): void
     {
-        $csv = "Asset Tag,Name,Checkout Date,Checkin Date\n{$asset->asset_tag},{$user->username},2024-01-01,{$checkinDate}\n";
+        $this->freezeTime();
+        $user = User::factory()->create();
+        $asset = Asset::factory()->create(['checkout_counter' => 2, 'last_checkout' => null]);
+        $this->actingAs(User::factory()->superuser()->create());
+        $tomorrow = now()->addDay()->toDateString();
+        $this->importHistory($asset, $user, $tomorrow)->assertOk();
+        $asset->refresh();
+        $this->assertSame('2024-01-01', substr($asset->getRawOriginal('last_checkout'), 0, 10));
+        $this->assertSame(3, (int) $asset->checkout_counter);
+        $this->assertSame($tomorrow, substr($asset->getRawOriginal('expected_checkin'), 0, 10));
+        $this->assertFalse($asset->assetlog()->where('action_type', 'checkin')->exists());
+        $this->post(route('hardware.checkin.store', $asset), [
+            'assignment_version' => app(\App\Services\AssetReturnService::class)->version($asset),
+            'checkin_at' => '2023-12-31',
+            'physically_received' => 1,
+        ])->assertSessionHasErrors('checkin_at');
+        $this->assertEquals($user->id, $asset->fresh()->assigned_to);
+        $this->assertDatabaseCount('asset_return_receipts', 0);
+    }
+
+    public function test_history_rejects_future_checkouts_and_inverted_dates(): void
+    {
+        $asset = Asset::factory()->create();
+        $user = User::factory()->create();
+        $this->actingAs(User::factory()->superuser()->create());
+        foreach ([['', now()->addDay()->toDateString()], ['2023-12-31', '2024-01-01']] as [$in, $out]) {
+            $this->importHistory($asset, $user, $in, $out)
+                ->assertOk()->assertSee(trans('admin/hardware/general.history_invalid_dates'));
+        }
+        $this->assertNull($asset->fresh()->assigned_to);
+    }
+
+    private function importHistory(Asset $asset, User $user, string $checkinDate = '', string $checkoutDate = '2024-01-01'): TestResponse
+    {
+        $csv = "Asset Tag,Name,Checkout Date,Checkin Date\n{$asset->asset_tag},{$user->username},{$checkoutDate},{$checkinDate}\n";
 
         return $this->post(route('asset.process-import-history'), [
             'user_import_csv' => UploadedFile::fake()->createWithContent('history.csv', $csv),

@@ -19,6 +19,7 @@ use App\Models\AccessoryCheckout;
 use App\Models\Actionlog;
 use App\Models\Asset;
 use App\Models\AssetModel;
+use App\Models\CheckoutAcceptance;
 use App\Models\Company;
 use App\Models\CustomField;
 use App\Models\License;
@@ -838,6 +839,9 @@ class AssetsController extends Controller
                     )));
                 }
 
+                if ($asset->assigned_type === User::class && $asset->assigned_to) {
+                    CheckoutAcceptance::cancelPendingFor($asset, (int) $asset->assigned_to);
+                }
                 AssetAssignmentMovement::recordExit($before, $asset, $request->user(), $asset->assigned_to ? 'transfer' : 'unlink');
             }
 

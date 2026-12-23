@@ -86,4 +86,35 @@ class SignedAcceptanceReportTest extends TestCase
             ->assertStatus(409);
         $this->assertSame($original, Storage::get('private_uploads/eula-pdfs/accepted-eula-test.pdf'));
     }
+
+    public function test_full_export_is_not_limited_to_one_selection_and_preserves_every_original(): void
+    {
+        $term = $this->legacy();
+        $expected = [];
+        for ($i = 0; $i < 101; $i++) {
+            $copy = $term->replicate();
+            $copy->signature_filename = "siglog-{$i}.png";
+            $copy->stored_eula_file = "accepted-eula-{$i}.pdf";
+            $copy->save();
+            $bytes = "%PDF-1.7\nArquivo de teste {$i}\n%%EOF\n";
+            Storage::put('private_uploads/eula-pdfs/'.$copy->stored_eula_file, $bytes);
+            $expected[$copy->id] = $bytes;
+        }
+
+        $this->post(route('reports.eula-signatures.export-batch'), ['ids' => array_keys($expected)])
+            ->assertSessionHasErrors('ids');
+        $response = $this->get(route('reports.eula-signatures.export'))->assertOk();
+        $path = $response->baseResponse->getFile()->getPathname();
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($path));
+        try {
+            foreach ($expected as $id => $bytes) {
+                $this->assertSame($bytes, $zip->getFromName("termo-assinado-{$id}.pdf"));
+            }
+            $this->assertSame(102, $zip->numFiles);
+        } finally {
+            $zip->close();
+            unlink($path);
+        }
+    }
 }

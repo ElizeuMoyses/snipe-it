@@ -810,19 +810,20 @@ class AssetsController extends Controller
                     $item[$asset_tag] = [];
                 }
                 $batch_counter = count($item[$asset_tag]);
-                $item[$asset_tag][$batch_counter]['checkout_date'] = Carbon::parse(Helper::array_smart_fetch($row, 'checkout date'))->format('Y-m-d H:i:s');
-
-                if ($isCheckinHeaderExplicit) {
-                    // checkin date not empty, assume past transaction or future checkin date (expected)
-                    if (! empty(Helper::array_smart_fetch($row, 'checkin date'))) {
-                        $item[$asset_tag][$batch_counter]['checkin_date'] = Carbon::parse(Helper::array_smart_fetch($row, 'checkin date'))->format('Y-m-d H:i:s');
-                    } else {
-                        $item[$asset_tag][$batch_counter]['checkin_date'] = '';
-                    }
-                } else {
-                    // checkin header missing, assume data is unavailable and make checkin date explicit (now) so we don't encounter invalid state.
-                    $item[$asset_tag][$batch_counter]['checkin_date'] = Carbon::parse(now())->format('Y-m-d H:i:s');
+                $checkout = Helper::array_smart_fetch($row, 'checkout date');
+                $checkin = $isCheckinHeaderExplicit ? Helper::array_smart_fetch($row, 'checkin date') : now();
+                try {
+                    $start = filled($checkout) ? Carbon::parse($checkout) : null;
+                    $end = filled($checkin) ? Carbon::parse($checkin) : null;
+                } catch (\Exception $exception) {
+                    $start = null;
                 }
+                if (! $start || $start->isFuture() || ($end && $end->lt($start))) {
+                    $status['error'][]['asset'][$asset_tag]['msg'] = trans('admin/hardware/general.history_invalid_dates');
+                    continue;
+                }
+                $item[$asset_tag][$batch_counter]['checkout_date'] = $start->toDateTimeString();
+                $item[$asset_tag][$batch_counter]['checkin_date'] = $end?->toDateTimeString() ?? '';
 
                 $item[$asset_tag][$batch_counter]['asset_tag'] = Helper::array_smart_fetch($row, 'asset tag');
                 $item[$asset_tag][$batch_counter]['name'] = Helper::array_smart_fetch($row, 'name');
@@ -929,6 +930,10 @@ class AssetsController extends Controller
                         return trans('admin/hardware/general.history_acceptance_conflict');
                     }
 
+                    // Opening a historical assignment starts its own custody cycle under the asset lock.
+                    $asset->last_checkout = $checkoutDate;
+                    $asset->checkout_counter = (int) $asset->checkout_counter + 1;
+                    $asset->expected_checkin = $checkinDate ?: null;
                     $asset->assignedTo()->associate($user);
                     if (! $asset->save()) {
                         return 'Asset and user was matched but could not be saved.';
@@ -949,7 +954,7 @@ class AssetsController extends Controller
                 'action_type' => 'checkout',
             ]);
 
-            if ($checkinDate !== '') {
+            if (! $open && $checkinDate !== '') {
                 Actionlog::firstOrCreate($log + [
                     'note' => 'Checkin imported by '.$actor->display_name.' from history importer',
                     'target_id' => null,

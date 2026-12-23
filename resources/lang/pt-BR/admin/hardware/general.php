@@ -30,6 +30,7 @@ return [
     'undeployable_tooltip' => 'Este ativo possui uma etiqueta de situação que não é implementável e não pode ser disponibilizado no momento.',
     'view' => 'Ver Ativo',
     'csv_error' => 'Você tem um erro no seu arquivo CSV:',
+    'history_invalid_dates' => 'Informe uma data de saída válida até hoje e uma devolução igual ou posterior à saída.',
     'history_assignment_conflict' => 'Esta linha do histórico conflita com o vínculo atual. Faça a baixa do ativo antes de atribuí-lo a outra pessoa.',
     'history_acceptance_conflict' => 'Este ativo tem um aceite pendente. Resolva a pendência antes de importar uma saída em aberto.',
     'history_assignment_help' => 'Uma saída em aberto pode vincular um ativo livre, desde que não haja aceite pendente. Uma saída concluída acrescenta registros ao histórico e preserva o vínculo atual.',

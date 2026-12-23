@@ -609,8 +609,9 @@ class Asset extends Depreciable
                 if ($returnNote && ($previousTarget = $before->assignedTo)) {
                     event(new CheckoutableCheckedIn($this, $previousTarget, $checkedOutBy, $returnNote, $returnEffectiveAt, $before->getRawOriginal()));
                 }
-            } elseif ($before && $target instanceof User) {
-                CheckoutAcceptance::cancelPendingFor($before, (int) $target->getKey());
+            }
+            if ($target instanceof User) {
+                CheckoutAcceptance::cancelPendingFor($this, (int) $target->getKey());
             }
 
             event(new CheckoutableCheckedOut($this, $target, $checkedOutBy, $note, $originalValues, 1, $isBulk));

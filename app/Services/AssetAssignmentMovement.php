@@ -45,9 +45,16 @@ class AssetAssignmentMovement
             $date = $now->toDateTimeString();
         }
 
+        self::assertEffectiveDate($date, $asset, 'checkin_at');
+
+        return $date;
+    }
+
+    public static function assertEffectiveDate(string $date, Asset $asset, string $field): void
+    {
         $effectiveAt = Carbon::parse($date);
-        if ($effectiveAt->isAfter($now)) {
-            throw ValidationException::withMessages(['checkin_at' => trans('asset_returns.future_checkin')]);
+        if ($effectiveAt->isFuture()) {
+            throw ValidationException::withMessages([$field => trans('asset_returns.future_checkin')]);
         }
 
         if ($asset->last_checkout) {
@@ -56,11 +63,9 @@ class AssetAssignmentMovement
                 $checkoutAt->startOfDay();
             }
             if ($effectiveAt->isBefore($checkoutAt)) {
-                throw ValidationException::withMessages(['checkin_at' => trans('asset_returns.checkin_before_checkout')]);
+                throw ValidationException::withMessages([$field => trans('asset_returns.checkin_before_checkout')]);
             }
         }
-
-        return $date;
     }
 
     public static function assertCheckinAssignment(Request $request, Asset $lockedAsset, bool $versionRequired = false): void
