@@ -2,6 +2,9 @@
 
 return [
     'title' => 'Comprovantes de desvinculação',
+    'asset_action' => 'Consultar termos de devolução deste ativo',
+    'no_receipt' => 'Este check-in não gera termo de devolução.',
+    'location_notice' => 'O ativo está vinculado à localização “:location”. O termo só é emitido quando o ativo está em nome de um colaborador.',
     'mine' => 'Meus comprovantes',
     'back' => 'Voltar',
     'management_help' => 'Abra o PDF para imprimir. Baixe o arquivo para repassá-lo ao titular.',
