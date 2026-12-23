@@ -8,6 +8,11 @@
 
 @section('header_right')
     <x-button.info-panel-toggle/>
+    @can('manage', \App\Models\AssetReturnReceipt::class)
+        <a href="{{ route('users.return-receipts.index', $user) }}" class="btn btn-default">
+            {{ trans('asset_returns.title') }}
+        </a>
+    @endcan
 @endsection
 
 {{-- Page content --}}

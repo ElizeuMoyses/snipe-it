@@ -1416,6 +1416,12 @@
                                         </li>
 
                                         @endcan
+                                        <li @class(['active' => request()->routeIs('account.return-receipts.*')])>
+                                            <a href="{{ route('account.return-receipts.index') }}">
+                                                <i class="fa-regular fa-file-lines fa-fw" aria-hidden="true"></i>
+                                                {{ trans('asset_returns.mine') }}
+                                            </a>
+                                        </li>
                                         <li {!! (request()->is('account/password') ? ' class="active"' : '') !!}>
                                             <a href="{{ route('profile') }}">
                                                 <x-icon type="user" class="fa-fw" />

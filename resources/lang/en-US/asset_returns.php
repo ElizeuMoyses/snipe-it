@@ -1,0 +1,32 @@
+<?php
+
+return [
+    'title' => 'Asset return receipts',
+    'mine' => 'My receipts',
+    'back' => 'Back',
+    'management_help' => 'Open the PDF to print it. Download the file to share it with the former assignee.',
+    'empty' => 'No receipts available.',
+    'protocol' => 'Receipt number',
+    'effective_at' => 'Date unassigned',
+    'employee' => 'Former assignee',
+    'reason' => 'Reason for unassignment',
+    'choose_reason' => 'Select a reason',
+    'physical_receipt' => 'Physical receipt',
+    'confirm_physical_receipt' => 'I confirmed physical receipt of the equipment',
+    'received' => 'Confirmed',
+    'receipt_unconfirmed' => 'Unconfirmed',
+    'assignment_changed' => 'This asset assignment has changed. Reopen the check-in form and verify the current assignee.',
+    'pdf' => 'PDF',
+    'open_pdf' => 'Open PDF',
+    'download_pdf' => 'Download PDF',
+    'retry' => 'Generate again',
+    'generated' => 'The receipt PDF is available.',
+    'generation_failed' => 'The PDF could not be generated. You can try again on this page.',
+    'pdf_unavailable' => 'This receipt PDF is unavailable.',
+    'verify_title' => 'Verify receipt',
+    'status' => [
+        'pending' => 'Awaiting generation',
+        'ready' => 'Available',
+        'failed' => 'Generation failed',
+    ],
+];

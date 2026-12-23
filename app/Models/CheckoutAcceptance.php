@@ -7,7 +7,10 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 class CheckoutAcceptance extends Model
 {
@@ -138,10 +141,36 @@ class CheckoutAcceptance extends Model
      */
     public function decline($signature_filename, $note = null)
     {
+        if ($this->checkoutable_type !== (new Asset)->getMorphClass()) {
+            $this->recordDecline($signature_filename, $note);
+
+            return;
+        }
+
+        DB::transaction(function () use ($signature_filename, $note) {
+            // Lock in the same order as check-in before updating the acceptance.
+            $asset = Asset::lockForUpdate()->find($this->checkoutable_id);
+            $pending = self::pending()->lockForUpdate()->find($this->id);
+
+            if (! $asset || ! $pending || $asset->assigned_type !== User::class
+                || (int) $asset->assigned_to !== (int) $pending->assigned_to_id) {
+                throw ValidationException::withMessages(['asset_acceptance' => trans('asset_returns.assignment_changed')]);
+            }
+
+            $pending->setRelation('checkoutable', $asset);
+            $pending->recordDecline($signature_filename, $note);
+            $this->refresh();
+        });
+    }
+
+    private function recordDecline($signature_filename, $note): void
+    {
         $this->declined_at = now();
         $this->note = $note;
         $this->signature_filename = $signature_filename;
-        $this->save();
+        if (! $this->save()) {
+            throw new RuntimeException('The checkout decline could not be saved.');
+        }
 
         /**
          * Update state for the checked out item

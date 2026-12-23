@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Events\CheckoutableCheckedIn;
+use App\Exceptions\AssetMovementRejected;
 use App\Helpers\Helper;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\AssetCheckoutRequest;
@@ -18,18 +19,16 @@ use App\Models\AccessoryCheckout;
 use App\Models\Actionlog;
 use App\Models\Asset;
 use App\Models\AssetModel;
-use App\Models\CheckoutAcceptance;
 use App\Models\Company;
 use App\Models\CustomField;
 use App\Models\License;
-use App\Models\LicenseSeat;
 use App\Models\Location;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\AssetAssignmentMovement;
 use App\Observers\AssetObserver;
 use App\View\Label;
 use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -742,7 +741,35 @@ class AssetsController extends Controller
      */
     public function update(UpdateAssetRequest $request, Asset $asset): JsonResponse
     {
-        $asset->fill($request->validated());
+        return AssetAssignmentMovement::transaction(function () use ($request, $asset) {
+            $locked = Asset::lockForUpdate()->findOrFail($asset->id);
+            $this->authorize('update', $locked);
+
+            return $this->updateLocked($request, $locked);
+        });
+    }
+
+    private function updateLocked(UpdateAssetRequest $request, Asset $asset): JsonResponse
+    {
+        $before = clone $asset;
+        $attributes = $request->validated();
+        $target = null;
+        $location = null;
+
+        if ($request->filled('assigned_user') && ($target = User::find($request->input('assigned_user')))) {
+            $location = $target->location_id;
+        } elseif ($request->filled('assigned_asset') && ($target = Asset::find($request->input('assigned_asset')))) {
+            $location = $target->location_id;
+        } elseif ($request->filled('assigned_location') && ($target = Location::find($request->input('assigned_location')))) {
+            $location = $target->id;
+        }
+
+        // A checkout target is the final assignment, even if raw assignment fields are also supplied.
+        if ($target) {
+            unset($attributes['assigned_to'], $attributes['assigned_type']);
+        }
+
+        $asset->fill($attributes);
 
         if ($request->has('model_id')) {
             $asset->model()->associate(AssetModel::find($request->validated()['model_id']));
@@ -793,23 +820,23 @@ class AssetsController extends Controller
                 }
             }
         }
-        if ($asset->save()) {
-            if (($request->filled('assigned_user')) && ($target = User::find($request->input('assigned_user')))) {
-                $location = $target->location_id;
-            } elseif (($request->filled('assigned_asset')) && ($target = Asset::find($request->input('assigned_asset')))) {
-                $location = $target->location_id;
+        $saved = $target
+            ? $asset->checkOut($target, $request->user(), date('Y-m-d H:i:s'), '', 'Checked out on asset update', $asset->name, $location)
+            : $asset->save();
 
+        if ($saved) {
+            if ($target instanceof Asset) {
                 Asset::where('assigned_type', Asset::class)->where('assigned_to', $asset->id)
-                    ->update(['location_id' => $target->location_id]);
-            } elseif (($request->filled('assigned_location')) && ($target = Location::find($request->input('assigned_location')))) {
-                $location = $target->id;
-            }
+                    ->update(['location_id' => $location]);
+            } elseif (! $target && ! AssetAssignmentMovement::sameAssignment($before, $asset)) {
+                // A direct assignment also starts a new custody cycle, without dispatching checkout mail.
+                if ($asset->assigned_to && ! $asset->increment('checkout_counter')) {
+                    throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse(
+                        'error', null, trans('admin/hardware/message.update.error')
+                    )));
+                }
 
-            if (isset($target)) {
-                // Using `->has` preserves the asset name if the name parameter was not included in request.
-                $asset_name = request()->has('name') ? request('name') : $asset->name;
-
-                $asset->checkOut($target, auth()->user(), date('Y-m-d H:i:s'), '', 'Checked out on asset update', $asset_name, $location);
+                AssetAssignmentMovement::recordExit($before, $asset, $request->user(), $asset->assigned_to ? 'transfer' : 'unlink');
             }
 
             if ($asset->image) {
@@ -827,7 +854,7 @@ class AssetsController extends Controller
             }
         }
 
-        return response()->json(Helper::formatStandardApiResponse('error', null, $asset->getErrors()), 200);
+        throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse('error', null, $asset->getErrors()), 200));
     }
 
     /**
@@ -843,26 +870,20 @@ class AssetsController extends Controller
     {
         $this->authorize('delete', Asset::class);
 
-        if ($asset = Asset::find($id)) {
-            $this->authorize('delete', $asset);
-
-            if ($asset->assignedTo) {
-
-                $target = $asset->assignedTo;
-                $checkin_at = date('Y-m-d H:i:s');
-                $originalValues = $asset->getRawOriginal();
-                event(new CheckoutableCheckedIn($asset, $target, auth()->user(), 'Checkin on delete', $checkin_at, $originalValues));
-                DB::table('assets')
-                    ->where('id', $asset->id)
-                    ->update(['assigned_to' => null]);
+        return AssetAssignmentMovement::transaction(function () use ($id) {
+            $asset = Asset::lockForUpdate()->find($id);
+            if (! $asset) {
+                return response()->json(Helper::formatStandardApiResponse('error', null, trans('admin/hardware/message.does_not_exist')), 200);
             }
 
-            $asset->delete();
+            $this->authorize('delete', $asset);
+
+            if (! AssetAssignmentMovement::deleteAsset($asset, auth()->user())) {
+                throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse('error', null, trans('admin/hardware/message.delete.error')), 200));
+            }
 
             return response()->json(Helper::formatStandardApiResponse('success', null, trans('admin/hardware/message.delete.success')));
-        }
-
-        return response()->json(Helper::formatStandardApiResponse('error', null, trans('admin/hardware/message.does_not_exist')), 200);
+        });
     }
 
     /**
@@ -999,8 +1020,17 @@ class AssetsController extends Controller
      */
     public function checkin(Request $request, $asset_id): JsonResponse
     {
-        $asset = Asset::with('model')->findOrFail($asset_id);
+        return AssetAssignmentMovement::transaction(function () use ($request, $asset_id) {
+            return $this->checkInLocked($request, Asset::lockForUpdate()->findOrFail($asset_id));
+        });
+    }
+
+    private function checkInLocked(Request $request, Asset $asset): JsonResponse
+    {
         $this->authorize('checkin', $asset);
+        $request->validate(AssetAssignmentMovement::requestRules());
+        AssetAssignmentMovement::assertCurrentVersion($request, $asset);
+        $before = clone $asset;
 
         $target = $asset->assignedTo;
         if (is_null($target)) {
@@ -1012,9 +1042,9 @@ class AssetsController extends Controller
         }
 
         $asset->expected_checkin = null;
-        // $asset->last_checkout = null;
-        $asset->last_checkin = now();
-        $asset->assignedTo()->disassociate($asset);
+        $checkin_at = AssetAssignmentMovement::effectiveDate($request);
+        $asset->last_checkin = $checkin_at;
+        AssetAssignmentMovement::unlink($asset);
         $asset->accepted = null;
 
         if ($request->has('name')) {
@@ -1037,42 +1067,36 @@ class AssetsController extends Controller
             $asset->status_id = $request->input('status_id');
         }
 
-        $checkin_at = $request->filled('checkin_at') ? $request->input('checkin_at').' '.date('H:i:s') : date('Y-m-d H:i:s');
         $originalValues = $asset->getRawOriginal();
 
         if (($request->filled('checkin_at')) && ($request->input('checkin_at') != date('Y-m-d'))) {
-            $originalValues['action_date'] = $checkin_at;
+            $originalValues['action_date'] = now()->toDateTimeString();
         }
 
-        $asset->licenseseats->each(function (LicenseSeat $seat) {
-            $seat->update(['assigned_to' => null]);
-        });
-
-        // Get all pending Acceptances for this asset and delete them
-        CheckoutAcceptance::pending()
-            ->whereHasMorph(
-                'checkoutable',
-                [Asset::class],
-                function (Builder $query) use ($asset) {
-                    $query->where('id', $asset->id);
-                }
-            )
-            ->get()
-            ->map(function ($acceptance) {
-                $acceptance->delete();
-            });
-
-        if ($asset->save()) {
-            event(new CheckoutableCheckedIn($asset, $target, auth()->user(), $request->input('note'), $checkin_at, $originalValues));
-
-            return response()->json(Helper::formatStandardApiResponse('success', [
-                'asset_tag' => e($asset->asset_tag),
-                'model' => e($asset->model->name),
-                'model_number' => e($asset->model->model_number),
-            ], trans('admin/hardware/message.checkin.success')));
+        if (! $asset->save()) {
+            throw new AssetMovementRejected(response()->json(Helper::formatStandardApiResponse(
+                'error',
+                ['asset' => e($asset->asset_tag)],
+                trans('admin/hardware/message.checkin.error')
+            )));
         }
 
-        return response()->json(Helper::formatStandardApiResponse('error', ['asset' => e($asset->asset_tag)], trans('admin/hardware/message.checkin.error')));
+        AssetAssignmentMovement::releaseCheckoutReferences($asset);
+        AssetAssignmentMovement::recordExit(
+            $before,
+            $asset,
+            $request->user(),
+            $request->input('return_reason', 'unlink'),
+            $request->boolean('physically_received'),
+            $checkin_at
+        );
+        event(new CheckoutableCheckedIn($asset, $target, $request->user(), $request->input('note'), $checkin_at, $originalValues));
+
+        return response()->json(Helper::formatStandardApiResponse('success', [
+            'asset_tag' => e($asset->asset_tag),
+            'model' => e($asset->model->name),
+            'model_number' => e($asset->model->model_number),
+        ], trans('admin/hardware/message.checkin.success')));
     }
 
     /**
@@ -1088,15 +1112,17 @@ class AssetsController extends Controller
         if ($tag == null && null !== ($request->input('asset_tag'))) {
             $tag = $request->input('asset_tag');
         }
-        $asset = Asset::where('asset_tag', $tag)->first();
+        return AssetAssignmentMovement::transaction(function () use ($request, $tag) {
+            $asset = Asset::where('asset_tag', $tag)->lockForUpdate()->first();
 
-        if ($asset) {
-            return $this->checkin($request, $asset->id);
-        }
+            if ($asset) {
+                return $this->checkInLocked($request, $asset);
+            }
 
-        return response()->json(Helper::formatStandardApiResponse('error', [
-            'asset' => e($tag),
-        ], 'Asset with tag '.e($tag).' not found'));
+            return response()->json(Helper::formatStandardApiResponse('error', [
+                'asset' => e($tag),
+            ], 'Asset with tag '.e($tag).' not found'));
+        });
     }
 
     /**

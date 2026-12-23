@@ -160,6 +160,54 @@
                                             </div>
                                         </div>
 
+                                        @if ($asset->assignedTo instanceof \App\Models\User)
+                                            @php
+                                                $assignmentVersion = app(\App\Services\AssetReturnService::class)->version($asset);
+                                                $sameAssignment = old('assignment_version') === $assignmentVersion;
+                                            @endphp
+                                            <input type="hidden" name="assignment_version" value="{{ $assignmentVersion }}">
+
+                                            <div class="form-group {{ $errors->has('return_reason') || $errors->has('assignment_version') ? 'has-error' : '' }}">
+                                                <label class="col-md-3 control-label" for="return_reason">
+                                                    {{ trans('asset_returns.reason') }}
+                                                </label>
+                                                <div class="col-md-8 required">
+                                                    <div class="help-block">
+                                                        {{ trans('asset_returns.employee') }} <strong>{{ $asset->assignedTo->display_name }}</strong>
+                                                    </div>
+                                                    <select class="form-control" id="return_reason" name="return_reason" required>
+                                                        <option value="">{{ trans('asset_returns.choose_reason') }}</option>
+                                                        @foreach (\App\Models\AssetReturnReceipt::MANUAL_REASONS as $reason => $label)
+                                                            <option value="{{ $reason }}" @selected($sameAssignment && old('return_reason') === $reason)>
+                                                                {{ $label }}
+                                                            </option>
+                                                        @endforeach
+                                                    </select>
+                                                    @error('return_reason')
+                                                        <span class="help-block">{{ $message }}</span>
+                                                    @enderror
+                                                    @error('assignment_version')
+                                                        <span class="help-block">{{ $message }}</span>
+                                                    @enderror
+                                                </div>
+                                            </div>
+
+                                            <div class="form-group {{ $errors->has('physically_received') ? 'has-error' : '' }}">
+                                                <div class="col-md-8 col-md-offset-3">
+                                                    <div class="checkbox">
+                                                        <label for="physically_received">
+                                                            <input type="checkbox" name="physically_received" id="physically_received" value="1"
+                                                                   @checked($sameAssignment && old('physically_received') === '1')>
+                                                            {{ trans('asset_returns.confirm_physical_receipt') }}
+                                                        </label>
+                                                    </div>
+                                                    @error('physically_received')
+                                                        <span class="help-block">{{ $message }}</span>
+                                                    @enderror
+                                                </div>
+                                            </div>
+                                        @endif
+
                                         <!-- Note -->
                                         <div class="form-group {{ $errors->has('note') ? 'error' : '' }}">
                                             <label for="note" class="col-md-3 control-label">

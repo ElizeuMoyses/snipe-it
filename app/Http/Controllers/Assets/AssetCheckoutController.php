@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Assets;
 
+use App\Exceptions\AssetMovementRejected;
 use App\Exceptions\CheckoutNotAllowed;
 use App\Helpers\Helper;
 use App\Http\Controllers\CheckInOutRequest;
@@ -9,6 +10,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\AssetCheckoutRequest;
 use App\Models\Asset;
 use App\Models\Setting;
+use App\Services\AssetAssignmentMovement;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
@@ -66,10 +68,14 @@ class AssetCheckoutController extends Controller
      */
     public function store(AssetCheckoutRequest $request, $assetId): RedirectResponse
     {
+        return AssetAssignmentMovement::transaction(fn () => $this->storeLocked($request, $assetId));
+    }
 
+    private function storeLocked(AssetCheckoutRequest $request, $assetId): RedirectResponse
+    {
         try {
             // Check if the asset exists
-            if (! $asset = Asset::find($assetId)) {
+            if (! $asset = Asset::lockForUpdate()->find($assetId)) {
                 return redirect()->route('hardware.index')->with('error', trans('admin/hardware/message.does_not_exist'));
             } elseif (! $asset->availableForCheckout()) {
                 return redirect()->route('hardware.index')->with('error', trans('admin/hardware/message.checkout.not_available'));
@@ -85,8 +91,6 @@ class AssetCheckoutController extends Controller
             $target = $this->determineCheckoutTarget();
             session()->put(['checkout_to_type' => $target]);
 
-            $asset = $this->updateAssetLocation($asset, $target);
-
             $checkout_at = date('Y-m-d H:i:s');
             if (($request->filled('checkout_at')) && ($request->input('checkout_at') != date('Y-m-d'))) {
                 $checkout_at = $request->input('checkout_at');
@@ -101,15 +105,6 @@ class AssetCheckoutController extends Controller
                 $asset->status_id = $request->input('status_id');
             }
 
-            if (! empty($asset->licenseseats->all())) {
-                if (request('checkout_to_type') == 'user') {
-                    foreach ($asset->licenseseats as $seat) {
-                        $seat->assigned_to = $target->id;
-                        $seat->save();
-                    }
-                }
-            }
-
             // Add any custom fields that should be included in the checkout
             $asset->customFieldsForCheckinCheckout('display_checkout');
 
@@ -122,6 +117,16 @@ class AssetCheckoutController extends Controller
                 }
             }
 
+            $asset = $this->updateAssetLocation($asset, $target);
+            if ($request->input('checkout_to_type') === 'user') {
+                foreach ($asset->licenseseats as $seat) {
+                    if (! $seat->update(['assigned_to' => $target->id])) {
+                        throw new AssetMovementRejected(redirect()->route('hardware.checkout.create', $asset)
+                            ->with('error', trans('admin/hardware/message.checkout.error').$seat->getErrors()));
+                    }
+                }
+            }
+
             session()->put(['redirect_option' => $request->input('redirect_option'), 'checkout_to_type' => $request->input('checkout_to_type')]);
 
             if ($asset->checkOut($target, $admin, $checkout_at, $expected_checkin, $request->input('note'), $request->input('name'))) {
@@ -130,11 +135,13 @@ class AssetCheckoutController extends Controller
             }
 
             // Redirect to the asset management page with error
-            return redirect()->route('hardware.checkout.create', $asset)->with('error', trans('admin/hardware/message.checkout.error').$asset->getErrors());
+            throw new AssetMovementRejected(redirect()->route('hardware.checkout.create', $asset)
+                ->with('error', trans('admin/hardware/message.checkout.error').$asset->getErrors()));
         } catch (ModelNotFoundException $e) {
-            return redirect()->back()->with('error', trans('admin/hardware/message.checkout.error'))->withErrors($asset->getErrors());
+            throw new AssetMovementRejected(redirect()->back()
+                ->with('error', trans('admin/hardware/message.checkout.error'))->withErrors($asset->getErrors()));
         } catch (CheckoutNotAllowed $e) {
-            return redirect()->back()->with('error', $e->getMessage());
+            throw new AssetMovementRejected(redirect()->back()->with('error', $e->getMessage()));
         }
     }
 }

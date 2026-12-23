@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Users;
 
 use App\Events\UserMerged;
+use App\Exceptions\AssetMovementRejected;
 use App\Helpers\Helper;
 use App\Http\Controllers\Controller;
 use App\Models\Accessory;
@@ -15,6 +16,7 @@ use App\Models\LicenseSeat;
 use App\Models\Setting;
 use App\Models\User;
 use App\Notifications\CurrentInventory;
+use App\Services\AssetAssignmentMovement;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
@@ -300,36 +302,65 @@ class BulkUsersController extends Controller
             unset($user_raw_array[$key]);
         }
 
-        $users = User::whereIn('id', $user_raw_array)->get();
-        $assets = Asset::whereIn('assigned_to', $user_raw_array)->where('assigned_type', User::class)->get();
-        $accessoryUserRows = DB::table('accessories_checkout')->where('assigned_type', User::class)->whereIn('assigned_to', $user_raw_array)->get();
-        $licenses = DB::table('license_seats')->whereIn('assigned_to', $user_raw_array)->get();
-        $consumableUserRows = DB::table('consumables_users')->whereIn('assigned_to', $user_raw_array)->get();
+        return AssetAssignmentMovement::transaction(fn () => $this->checkInAndDeleteUsers($request, $user_raw_array));
+    }
+
+    private function checkInAndDeleteUsers(Request $request, array $userIds): RedirectResponse
+    {
+        $users = User::whereIn('id', $userIds)->get();
+        $userIds = $users->modelKeys();
+        $usersToDelete = $users->filter(fn (User $user) => $request->input('delete_user') == '1'
+            && $request->user()->can('canEditAuthFields', $user)
+            && $request->user()->can('editableOnDemo'))->keyBy('id');
+        $assets = Asset::whereIn('assigned_to', $userIds)->where('assigned_type', User::class)
+            ->orderBy('id')->lockForUpdate()->get();
+        $accessoryUserRows = DB::table('accessories_checkout')->where('assigned_type', User::class)->whereIn('assigned_to', $userIds)->get();
+        $licenses = DB::table('license_seats')->whereIn('assigned_to', $userIds)->get();
+        $consumableUserRows = DB::table('consumables_users')->whereIn('assigned_to', $userIds)->get();
 
         if ((($assets->count() > 0) && ((! $request->filled('status_id')) || ($request->input('status_id') == '')))) {
             return redirect()->route('users.index')->with('error', 'No status selected');
+        }
+
+        foreach ($assets as $asset) {
+            $this->authorize('checkin', $asset);
         }
 
         $this->logItemCheckinAndDelete($assets, Asset::class);
         $this->logAccessoriesCheckin($accessoryUserRows);
         $this->logItemCheckinAndDelete($licenses, License::class);
 
-        Asset::whereIn('id', $assets->pluck('id'))->update([
-            'status_id' => e(request('status_id')),
+        $changes = [
+            'status_id' => e($request->input('status_id')),
             'assigned_to' => null,
             'assigned_type' => null,
             'expected_checkin' => null,
-        ]);
+        ];
+        $updated = Asset::whereIn('id', $assets->modelKeys())->update($changes);
+        if ($updated !== $assets->count()) {
+            throw new AssetMovementRejected(redirect()->route('users.index')
+                ->with('error', trans('admin/hardware/message.checkin.error')));
+        }
+
+        foreach ($assets as $before) {
+            $after = clone $before;
+            $after->forceFill($changes);
+            AssetAssignmentMovement::recordExit(
+                $before,
+                $after,
+                $request->user(),
+                $usersToDelete->has($before->assigned_to) ? 'termination' : 'bulk'
+            );
+        }
 
         LicenseSeat::whereIn('id', $licenses->pluck('id'))->update(['assigned_to' => null]);
         ConsumableAssignment::whereIn('id', $consumableUserRows->pluck('id'))->delete();
 
         foreach ($users as $user) {
             $user->accessories()->sync([]);
-            if ($request->input('delete_user') == '1') {
-                if (auth()->user()->can('canEditAuthFields', $user) && auth()->user()->can('editableOnDemo')) {
-                    $user->delete();
-                }
+            if ($usersToDelete->has($user->id) && ! $user->delete()) {
+                throw new AssetMovementRejected(redirect()->route('users.index')
+                    ->with('error', trans('admin/users/message.cannot_delete')));
             }
         }
 

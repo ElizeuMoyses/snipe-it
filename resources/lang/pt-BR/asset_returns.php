@@ -1,0 +1,32 @@
+<?php
+
+return [
+    'title' => 'Comprovantes de desvinculação',
+    'mine' => 'Meus comprovantes',
+    'back' => 'Voltar',
+    'management_help' => 'Abra o PDF para imprimir. Baixe o arquivo para repassá-lo ao titular.',
+    'empty' => 'Nenhum comprovante disponível.',
+    'protocol' => 'Protocolo',
+    'effective_at' => 'Data da desvinculação',
+    'employee' => 'Titular anterior',
+    'reason' => 'Motivo da desvinculação',
+    'choose_reason' => 'Selecione o motivo',
+    'physical_receipt' => 'Recebimento físico',
+    'confirm_physical_receipt' => 'Confirmei o recebimento físico do equipamento',
+    'received' => 'Confirmado',
+    'receipt_unconfirmed' => 'Sem confirmação',
+    'assignment_changed' => 'O vínculo deste ativo mudou. Reabra a tela de devolução e confira o titular atual.',
+    'pdf' => 'PDF',
+    'open_pdf' => 'Abrir PDF',
+    'download_pdf' => 'Baixar PDF',
+    'retry' => 'Gerar novamente',
+    'generated' => 'O PDF do comprovante está disponível.',
+    'generation_failed' => 'Falha ao gerar o PDF. Você pode tentar novamente nesta página.',
+    'pdf_unavailable' => 'O PDF deste comprovante está indisponível.',
+    'verify_title' => 'Verificação de comprovante',
+    'status' => [
+        'pending' => 'Aguardando geração',
+        'ready' => 'Disponível',
+        'failed' => 'Falha na geração',
+    ],
+];

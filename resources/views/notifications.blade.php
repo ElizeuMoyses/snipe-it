@@ -30,6 +30,11 @@
         <i class="fas fa-check faa-pulse animated"></i>
         <strong>{{ trans('general.notification_success') }}: </strong>
         {{ $message }}
+        @if (session('asset_return_id'))
+            <a class="alert-link" href="{{ route('hardware.return-receipts.index', session('asset_return_id')) }}">
+                {{ trans('asset_returns.title') }}
+            </a>
+        @endif
     </div>
 </div>
 @include ('partials.confetti-js')

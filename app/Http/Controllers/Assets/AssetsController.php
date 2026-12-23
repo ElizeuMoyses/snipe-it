@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Assets;
 
 use App\Events\CheckoutableCheckedIn;
+use App\Exceptions\AssetMovementRejected;
 use App\Helpers\Helper;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\CreateMultipleAssetRequest;
@@ -17,6 +18,7 @@ use App\Models\Location;
 use App\Models\Setting;
 use App\Models\Statuslabel;
 use App\Models\User;
+use App\Services\AssetAssignmentMovement;
 use App\Observers\AssetObserver;
 use App\View\Label;
 use Carbon\Carbon;
@@ -378,9 +380,17 @@ class AssetsController extends Controller
      */
     public function update(ImageUploadRequest $request, Asset $asset): RedirectResponse
     {
+        return AssetAssignmentMovement::transaction(function () use ($request, $asset) {
+            $locked = Asset::lockForUpdate()->findOrFail($asset->id);
+            $this->authorize('update', $locked);
 
-        $this->authorize($asset);
+            return $this->updateLocked($request, $locked);
+        });
+    }
 
+    private function updateLocked(ImageUploadRequest $request, Asset $asset): RedirectResponse
+    {
+        $before = clone $asset;
         $asset->status_id = $request->input('status_id', null);
         $asset->warranty_months = $request->input('warranty_months', null);
         $asset->purchase_cost = $request->input('purchase_cost', null);
@@ -416,13 +426,12 @@ class AssetsController extends Controller
 
         // This is an archived or undeployable - we should check the asset back in.
         // Pending is allowed here
-        if (($status) && (($status->getStatuslabelType() != 'pending') && ($status->getStatuslabelType() != 'deployable')) && ($target = $asset->assignedTo)) {
-            $originalValues = $asset->getRawOriginal();
-            $asset->assigned_to = null;
-            $asset->assigned_type = null;
+        $target = null;
+        if ($status && ! in_array($status->getStatuslabelType(), ['pending', 'deployable'], true) && $asset->assigned_to) {
+            $target = $asset->assignedTo;
+            AssetAssignmentMovement::unlink($asset);
             $asset->accepted = null;
             $asset->last_checkin = now();
-            event(new CheckoutableCheckedIn($asset, $target, auth()->user(), 'Checkin on asset update with '.$status->getStatuslabelType().' status', date('Y-m-d H:i:s'), $originalValues));
         }
 
         if ($request->filled('image_delete')) {
@@ -500,12 +509,20 @@ class AssetsController extends Controller
                     'asset_model' => $model->name,
                 ]));
         }
-        if ($asset->save()) {
-            return Helper::getRedirectOption($request, $asset->id, 'Assets')
-                ->with('success', trans('admin/hardware/message.update.success'));
+        if (! $asset->save()) {
+            throw new AssetMovementRejected(redirect()->back()->withInput()->withErrors($asset->getErrors()));
         }
 
-        return redirect()->back()->withInput()->withErrors($asset->getErrors());
+        if (! AssetAssignmentMovement::sameAssignment($before, $asset)) {
+            $checkinAt = $asset->last_checkin->toDateTimeString();
+            AssetAssignmentMovement::recordExit($before, $asset, $request->user(), 'status', effectiveAt: $checkinAt);
+            if ($target) {
+                event(new CheckoutableCheckedIn($asset, $target, $request->user(), 'Checkin on asset update with '.$status->getStatuslabelType().' status', $checkinAt, $before->getRawOriginal()));
+            }
+        }
+
+        return Helper::getRedirectOption($request, $asset->id, 'Assets')
+            ->with('success', trans('admin/hardware/message.update.success'));
     }
 
     /**
@@ -519,29 +536,27 @@ class AssetsController extends Controller
      */
     public function destroy(Request $request, Asset $asset): RedirectResponse
     {
-        $this->authorize('delete', $asset);
-        if ($asset->assignedTo) {
+        return AssetAssignmentMovement::transaction(function () use ($request, $asset) {
+            $asset = Asset::lockForUpdate()->findOrFail($asset->id);
+            $this->authorize('delete', $asset);
 
-            $target = $asset->assignedTo;
-            $checkin_at = date('Y-m-d H:i:s');
-            $originalValues = $asset->getRawOriginal();
-            event(new CheckoutableCheckedIn($asset, $target, auth()->user(), 'Checkin on delete', $checkin_at, $originalValues));
-            DB::table('assets')
-                ->where('id', $asset->id)
-                ->update(['assigned_to' => null, 'assigned_type' => null]);
-        }
-
-        if ($asset->image) {
-            try {
-                Storage::disk('public')->delete('assets'.'/'.$asset->image);
-            } catch (\Exception $e) {
-                Log::debug($e);
+            if (! AssetAssignmentMovement::deleteAsset($asset, $request->user())) {
+                throw new AssetMovementRejected(redirect()->route('hardware.index')
+                    ->with('error', trans('admin/hardware/message.delete.error')));
             }
-        }
 
-        $asset->delete();
+            if ($asset->image) {
+                DB::afterCommit(function () use ($asset) {
+                    try {
+                        Storage::disk('public')->delete('assets'.'/'.$asset->image);
+                    } catch (\Exception $e) {
+                        Log::debug($e);
+                    }
+                });
+            }
 
-        return redirect()->route('hardware.index')->with('success', trans('admin/hardware/message.delete.success'));
+            return redirect()->route('hardware.index')->with('success', trans('admin/hardware/message.delete.success'));
+        });
     }
 
     /**

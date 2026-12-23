@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Assets;
 
 use App\Events\CheckoutablesCheckedOutInBulk;
+use App\Exceptions\AssetMovementRejected;
 use App\Helpers\Helper;
 use App\Http\Controllers\CheckInOutRequest;
 use App\Http\Controllers\Controller;
@@ -13,6 +14,7 @@ use App\Models\Company;
 use App\Models\CustomField;
 use App\Models\Setting;
 use App\Models\Statuslabel;
+use App\Services\AssetAssignmentMovement;
 use App\View\Label;
 use Carbon\Carbon;
 use Illuminate\Contracts\View\View;
@@ -595,22 +597,25 @@ class BulkAssetsController extends Controller
             return redirect($bulk_back_url)->with('error', trans('admin/hardware/message.delete.nothing_updated'));
         }
 
-        $assignedAssets = Asset::whereIn('id', $assetIds)->whereNotNull('assigned_to')->get();
-        if ($assignedAssets->isNotEmpty()) {
+        return AssetAssignmentMovement::transaction(function () use ($assetIds, $bulk_back_url) {
+            $assets = Asset::whereIn('id', $assetIds)->orderBy('id')->lockForUpdate()->get();
+            $assignedAssets = $assets->filter(fn (Asset $asset) => $asset->assigned_to !== null);
 
-            // if assets are checked out, return a list of asset tags that would need to be checked in first.
-            $assetTags = $assignedAssets->pluck('asset_tag')->implode(', ');
+            if ($assignedAssets->isNotEmpty()) {
+                $assetTags = $assignedAssets->pluck('asset_tag')->implode(', ');
 
-            return redirect($bulk_back_url)->with('error', trans_choice('admin/hardware/message.delete.assigned_to_error', $assignedAssets->count(), ['asset_tag' => $assetTags]));
-        }
+                return redirect($bulk_back_url)->with('error', trans_choice('admin/hardware/message.delete.assigned_to_error', $assignedAssets->count(), ['asset_tag' => $assetTags]));
+            }
 
-        foreach (Asset::wherein('id', $assetIds)->get() as $asset) {
-            $asset->delete();
-        }
+            foreach ($assets as $asset) {
+                if (! $asset->delete()) {
+                    throw new AssetMovementRejected(redirect($bulk_back_url)
+                        ->with('error', trans('admin/hardware/message.delete.error')));
+                }
+            }
 
-        return redirect($bulk_back_url)->with('success', trans('admin/hardware/message.delete.success'));
-        // no values given, nothing to update
-
+            return redirect($bulk_back_url)->with('success', trans('admin/hardware/message.delete.success'));
+        });
     }
 
     /**
@@ -716,19 +721,14 @@ class BulkAssetsController extends Controller
                         $asset->status_id = $request->input('status_id');
                     }
 
-                    $checkout_success = $asset->checkOut($target, $admin, $checkout_at, $expected_checkin, e($request->input('note')), $asset->name, null, true);
-
-                    // TODO - I think this logic is duplicated in the checkOut method?
-                    if ($target->location_id != '') {
-                        $asset->location_id = $target->location_id;
-                        // TODO - I don't know why this is being saved without events
-                        $asset::withoutEvents(function () use ($asset) {
-                            $asset->save();
-                        });
-                    }
+                    $checkout_success = $asset->checkOut(
+                        $target, $admin, $checkout_at, $expected_checkin, e($request->input('note')),
+                        $asset->name, $target->location_id ?: null, true
+                    );
 
                     if (! $checkout_success) {
-                        $errors = array_merge_recursive($errors, $asset->getErrors()->toArray());
+                        $assetErrors = $asset->getErrors()->toArray();
+                        $errors = array_merge_recursive($errors, $assetErrors ?: ['checkout' => [trans('admin/hardware/message.checkout.error')]]);
                     }
                 }
             });

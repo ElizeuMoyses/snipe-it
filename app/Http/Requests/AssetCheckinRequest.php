@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Models\Setting;
+use App\Services\AssetAssignmentMovement;
 
 class AssetCheckinRequest extends Request
 {
@@ -25,7 +26,7 @@ class AssetCheckinRequest extends Request
     {
         $settings = Setting::getSettings();
 
-        $rules = [];
+        $rules = AssetAssignmentMovement::requestRules();
 
         if ($settings->require_checkinout_notes) {
             $rules['note'] = 'string|required';

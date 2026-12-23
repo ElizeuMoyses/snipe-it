@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Events\CheckoutableCheckedIn;
 use App\Events\CheckoutableCheckedOut;
+use App\Exceptions\AssetMovementRejected;
 use App\Exceptions\CheckoutNotAllowed;
 use App\Helpers\Helper;
 use App\Http\Traits\UniqueUndeletedTrait;
@@ -14,6 +16,8 @@ use App\Models\Traits\Requestable;
 use App\Models\Traits\Searchable;
 use App\Presenters\AssetPresenter;
 use App\Presenters\Presentable;
+use App\Services\AssetAssignmentMovement;
+use App\Services\AssetReturnService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -21,8 +25,11 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Watson\Validating\ValidatingTrait;
 
 /**
@@ -62,10 +69,23 @@ class Asset extends Depreciable
      */
     public function declinedCheckout(User $declinedBy, $signature)
     {
-        $this->assigned_to = null;
-        $this->assigned_type = null;
-        $this->accepted = null;
-        $this->save();
+        DB::transaction(function () use ($declinedBy) {
+            $asset = self::lockForUpdate()->findOrFail($this->id);
+            if ($asset->assigned_type !== User::class || (int) $asset->assigned_to !== (int) $declinedBy->id) {
+                throw ValidationException::withMessages(['asset_acceptance' => trans('asset_returns.assignment_changed')]);
+            }
+
+            $before = clone $asset;
+            AssetAssignmentMovement::unlink($asset);
+            $asset->accepted = null;
+            if (! $asset->save()) {
+                throw new RuntimeException('The asset assignment could not be released after the decline.');
+            }
+
+            AssetAssignmentMovement::recordExit($before, $asset, auth()->user(), 'declined');
+            $this->setRawAttributes($asset->getAttributes(), true);
+            $this->unsetRelation('assigned')->unsetRelation('assignedTo');
+        });
     }
 
     /**
@@ -502,7 +522,19 @@ class Asset extends Depreciable
      *
      * @return bool
      */
-    public function checkOut($target, $admin = null, $checkout_at = null, $expected_checkin = null, $note = null, $name = null, $location = null, bool $isBulk = false)
+    public function checkOut(
+        $target,
+        $admin = null,
+        $checkout_at = null,
+        $expected_checkin = null,
+        $note = null,
+        $name = null,
+        $location = null,
+        bool $isBulk = false,
+        string $returnReason = 'transfer',
+        ?string $returnEffectiveAt = null,
+        ?string $returnNote = null
+    )
     {
         if (! $target) {
             return false;
@@ -511,34 +543,58 @@ class Asset extends Depreciable
             throw new CheckoutNotAllowed('You cannot check an asset out to itself.');
         }
 
-        if ($expected_checkin) {
-            $this->expected_checkin = $expected_checkin;
-        }
-
-        $this->last_checkout = $checkout_at;
-        $this->name = $name;
-
-        $this->assignedTo()->associate($target);
-
-        if ($location != null) {
-            $this->location_id = $location;
-        } else {
-            if (isset($target->location)) {
-                $this->location_id = $target->location->id;
+        return AssetAssignmentMovement::transaction(function () use (
+            $target, $admin, $checkout_at, $expected_checkin, $note, $name, $location, $isBulk,
+            $returnReason, $returnEffectiveAt, $returnNote
+        ) {
+            $before = $this->exists ? self::lockForUpdate()->find($this->id) : null;
+            if ($before) {
+                // A just-created model may lack database defaults until it is reloaded.
+                $original = clone $this;
+                $original->setRawAttributes($this->getRawOriginal() + $before->getRawOriginal(), true);
+                $versions = app(AssetReturnService::class);
             }
-            if ($target instanceof Location) {
-                $this->location_id = $target->id;
+
+            if ($this->exists && (! $before || $versions->version($original) !== $versions->version($before))) {
+                $errors = $this->getErrors();
+                $errors->add('assigned_to', trans('asset_returns.assignment_changed'));
+                $this->setErrors($errors);
+
+                return false;
             }
-        }
 
-        $originalValues = $this->getRawOriginal();
+            if ($expected_checkin) {
+                $this->expected_checkin = $expected_checkin;
+            }
 
-        // attempt to detect change in value if different from today's date
-        if ($checkout_at && strpos($checkout_at, date('Y-m-d')) === false) {
-            $originalValues['action_date'] = date('Y-m-d H:i:s');
-        }
+            $this->last_checkout = $checkout_at;
+            $this->name = $name;
 
-        if ($this->save()) {
+            $this->assignedTo()->associate($target);
+            $this->unsetRelation('assignedTo');
+
+            if ($location != null) {
+                $this->location_id = $location;
+            } else {
+                if (isset($target->location)) {
+                    $this->location_id = $target->location->id;
+                }
+                if ($target instanceof Location) {
+                    $this->location_id = $target->id;
+                }
+            }
+
+            $originalValues = $this->getRawOriginal();
+
+            // attempt to detect change in value if different from today's date
+            if ($checkout_at && strpos($checkout_at, date('Y-m-d')) === false) {
+                $originalValues['action_date'] = date('Y-m-d H:i:s');
+            }
+
+            if (! $this->save()) {
+                throw new AssetMovementRejected(false);
+            }
+
             if (is_int($admin)) {
                 $checkedOutBy = User::findOrFail($admin);
             } elseif ($admin && get_class($admin) === User::class) {
@@ -546,14 +602,22 @@ class Asset extends Depreciable
             } else {
                 $checkedOutBy = auth()->user();
             }
-            event(new CheckoutableCheckedOut($this, $target, $checkedOutBy, $note, $originalValues, 1, $isBulk));
 
-            $this->increment('checkout_counter', 1);
+            if ($before && ! AssetAssignmentMovement::sameAssignment($before, $this)) {
+                AssetAssignmentMovement::recordExit($before, $this, $checkedOutBy, $returnReason, effectiveAt: $returnEffectiveAt ?? $checkout_at);
+
+                if ($returnNote && ($previousTarget = $before->assignedTo)) {
+                    event(new CheckoutableCheckedIn($this, $previousTarget, $checkedOutBy, $returnNote, $returnEffectiveAt, $before->getRawOriginal()));
+                }
+            }
+
+            event(new CheckoutableCheckedOut($this, $target, $checkedOutBy, $note, $originalValues, 1, $isBulk));
+            if (! $this->increment('checkout_counter', 1)) {
+                throw new AssetMovementRejected(false);
+            }
 
             return true;
-        }
-
-        return false;
+        });
     }
 
     /**
